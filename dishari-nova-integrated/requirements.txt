@@ -5,3 +5,4 @@ openpyxl
 pypdf
 pytest
 httpx
+pluggy>=1.5,<2
