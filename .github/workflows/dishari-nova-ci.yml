@@ -2,6 +2,7 @@ name: Dishari Nova CI
 on:
   push:
     branches: [feature/dishari-nova-integrated, feature/nova-sprint1-foundation]
+  workflow_dispatch:
   pull_request:
     paths: ['dishari-nova-integrated/**', 'dishari-nova-ui/**']
 defaults:
@@ -25,3 +26,51 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet build examples/employee/Employee.csproj
+  windows-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Regression and syntax checks
+        shell: powershell
+        run: .\validate.ps1 -SkipBrowser
+      - name: Start and validate application
+        shell: powershell
+        run: |
+          $launcher = Start-Process powershell.exe -ArgumentList '-ExecutionPolicy Bypass -File setup.ps1 -NoBrowser' -PassThru -RedirectStandardOutput launcher.out.log -RedirectStandardError launcher.err.log
+          try {
+            $ready = $false
+            for ($i=0; $i -lt 180; $i++) {
+              $launcher.Refresh()
+              if ($launcher.HasExited) { throw 'Launcher exited' }
+              try {
+                $h = Invoke-RestMethod http://127.0.0.1:8795/api/health -TimeoutSec 5
+                if ($h.employee -eq 'ready') { $ready=$true; break }
+              } catch {}
+              Start-Sleep 2
+            }
+            if (!$ready) { throw 'Startup timed out' }
+            .\.venv\Scripts\python.exe -m playwright install chromium
+            if ($LASTEXITCODE) { throw 'Browser install failed' }
+            .\.venv\Scripts\python.exe e2e/browser_check.py
+            if ($LASTEXITCODE) { throw 'Browser checks failed' }
+            .\stop.ps1
+            Start-Sleep 5
+            if (Get-NetTCPConnection -LocalPort 8795,5080 -State Listen -ErrorAction SilentlyContinue) { throw 'Service ports still listening' }
+          } finally {
+            .\stop.ps1
+            if (!$launcher.HasExited) { Stop-Process -Id $launcher.Id -ErrorAction SilentlyContinue }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-validation-logs
+          path: |
+            dishari-nova-integrated/logs/
+            dishari-nova-integrated/launcher.*.log
