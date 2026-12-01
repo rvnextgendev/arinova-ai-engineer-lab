@@ -26,7 +26,7 @@ try {
     Assert-FreePort 8795
     Assert-FreePort 5080
     Get-Command dotnet -ErrorAction Stop | Out-Null
-    if (!(dotnet --list-sdks | Where-Object { $_ -match '^8\.' })) { throw '.NET 8 SDK required.' }
+    if (!(dotnet --list-sdks | Where-Object { $_ -match '^10\.' })) { throw '.NET 10 SDK required.' }
     if (!(Test-Path .venv\Scripts\python.exe)) {
         py -3.11 -m venv .venv
         if ($LASTEXITCODE -ne 0) { throw 'venv failed' }
@@ -38,7 +38,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '.NET build failed' }
     $api = Start-Process -FilePath $python -ArgumentList '-m uvicorn factory.app:app --host 127.0.0.1 --port 8795' -WorkingDirectory $root -RedirectStandardOutput "$logs\factory.out.log" -RedirectStandardError "$logs\factory.err.log" -PassThru -NoNewWindow
     $children += $api
-    $employee = Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList 'Employee.dll' -WorkingDirectory (Join-Path $root 'examples\employee\bin\Debug\net8.0') -RedirectStandardOutput "$logs\employee.out.log" -RedirectStandardError "$logs\employee.err.log" -PassThru -NoNewWindow
+    $employee = Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList 'Employee.dll' -WorkingDirectory (Join-Path $root 'examples\employee\bin\Debug\net10.0') -RedirectStandardOutput "$logs\employee.out.log" -RedirectStandardError "$logs\employee.err.log" -PassThru -NoNewWindow
     $children += $employee
     Wait-Ready $api 'http://127.0.0.1:8795/api/providers' 'Factory'
     Wait-Ready $employee 'http://localhost:5080/api/employees' 'Employee Management'
