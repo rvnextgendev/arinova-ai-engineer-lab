@@ -1,0 +1,27 @@
+name: Dishari Nova CI
+on:
+  push:
+    branches: [feature/dishari-nova-integrated]
+  pull_request:
+    paths: ['dishari-nova-integrated/**', 'dishari-nova-ui/**']
+defaults:
+  run:
+    working-directory: dishari-nova-integrated
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+  dotnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet build examples/employee/Employee.csproj
