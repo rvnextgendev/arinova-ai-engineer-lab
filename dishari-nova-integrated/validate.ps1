@@ -15,8 +15,14 @@ $python=Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if ($LASTEXITCODE) { throw 'Dependency installation failed' }
 & $python -m pytest -v
 if ($LASTEXITCODE) { throw 'Regression tests failed' }
-dotnet build .\examples\employee\Employee.csproj
-if ($LASTEXITCODE) { throw 'Build failed' }
+# Build into an isolated temporary artifacts directory to avoid running DLL locks.
+$artifacts = Join-Path ([System.IO.Path]::GetTempPath()) ("nova-validation-" + [guid]::NewGuid().ToString())
+try {
+    dotnet build .\examples\employee\Employee.csproj --artifacts-path $artifacts
+    if ($LASTEXITCODE) { throw 'Build failed' }
+} finally {
+    Remove-Item $artifacts -Recurse -Force -ErrorAction SilentlyContinue
+}
 if (!$SkipBrowser) {
     & $python -m playwright install chromium
     if ($LASTEXITCODE) { throw 'Browser install failed' }
