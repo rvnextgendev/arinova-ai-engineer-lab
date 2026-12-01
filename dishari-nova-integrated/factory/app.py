@@ -76,3 +76,6 @@ from factory.studio import router
 app.include_router(router)
 from factory.engine import router as engine_router
 app.include_router(engine_router)
+
+from factory.control import router as control_router
+app.include_router(control_router)
