@@ -37,7 +37,7 @@ class LocalWorkflow:
         return results
 class DryRunWorkflow:
     def execute(self,scenario): return [dict(stage='Plan only',status='skipped')]
-WORKFLOWS={'local':LocalWorkflow,'dry_run':DryRunWorkflow}
+from factory.providers import registry
 def rank(question,rows):
     def tokens(s): return set(re.findall(r'\w+',s.lower()))
     def grams(s):
@@ -48,16 +48,17 @@ def rank(question,rows):
             if score>0:scores[idx]=scores.get(idx,0)+1/(60+i)
     return [rows[i] for i in sorted(scores,key=lambda i:-scores[i])[:4]]
 @router.get('/providers')
-def providers(): return {'workflow':list(WORKFLOWS),'retrieval':['lexical','local_hybrid'],'external_status':'optional infrastructure; not wired into execution'}
+def providers(): return {'workflow':registry.names('workflow'),'retrieval':registry.names('retrieval'),'external_status':'optional infrastructure; not wired into execution'}
 @router.post('/run/{id}')
 def run(id:str,provider:str='local'):
-    if provider not in WORKFLOWS: raise HTTPException(400,'Unknown workflow')
+    try: workflow=registry.resolve('workflow',provider)
+    except KeyError: raise HTTPException(400,'Unknown or disabled workflow')
     with studio.connect() as c:
         row=c.execute('select scenario,status from projects where id=?',(id,)).fetchone()
         if not row or row['status']!='approved': raise HTTPException(409,'Approved plan required')
         if c.execute("update projects set status='running' where id=? and status='approved'",(id,)).rowcount!=1: raise HTTPException(409,'Already running')
         studio.event(c,id,'Execution started: '+provider)
-    try: results=WORKFLOWS[provider]().execute(row['scenario'])
+    try: results=workflow().execute(row['scenario'])
     except Exception: results=[{'stage':'execution','status':'failed'}]
     status='failed' if not results or any(r['status']=='failed' for r in results) else ('validated' if all(r['status']=='passed' for r in results) else 'planned')
     with studio.connect() as c:
