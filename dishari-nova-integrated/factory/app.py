@@ -79,3 +79,11 @@ app.include_router(engine_router)
 
 from factory.control import router as control_router
 app.include_router(control_router)
+
+@app.get('/presentation', response_class=HTMLResponse, include_in_schema=False)
+def management_presentation():
+    return (ROOT.parent/'docs'/'Dishari_Nova_Manager_Demo_Future_Roadmap.html').read_text(encoding='utf-8')
+
+@app.get('/presentation/original', response_class=HTMLResponse, include_in_schema=False)
+def original_presentation():
+    return (ROOT.parent/'docs'/'Dishari_Nova_Manager_Demo.html').read_text(encoding='utf-8')
