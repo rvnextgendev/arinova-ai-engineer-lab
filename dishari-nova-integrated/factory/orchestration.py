@@ -1,0 +1,54 @@
+"""Optional LangGraph orchestration and read-only MCP tools."""
+from typing import TypedDict
+from fastapi import APIRouter, HTTPException
+from factory.intelligence import dna, impact
+from factory.providers import registry
+from pydantic import BaseModel, Field
+
+router=APIRouter(prefix="/api/orchestration")
+class State(TypedDict, total=False):
+    task:str
+    provider:str
+    context:str
+    plan:str
+    evaluation:dict
+
+def evaluate(plan):
+    return {"nonempty":bool(plan.strip()),"length":len(plan),"human_review_required":True,"note":"Structural check only; not correctness certification"}
+
+def graph_plan(task,provider):
+    from langgraph.graph import StateGraph, START, END
+    import json
+    def retrieve(s):
+        report=dna()
+        return {"context":json.dumps({"task":s["task"],"files":[f["path"] for f in report["files"]][:80]})}
+    def generate(s):
+        if s["provider"]=="extractive":
+            return {"plan":"Review requirement: "+s["task"]+"; inspect relevant files; propose changes and regression tests."}
+        return {"plan":registry.resolve("llm",s["provider"])().answer("Propose engineering steps and tests, without executing commands",s["context"])}
+    def check(s): return {"evaluation":evaluate(s["plan"])}
+    g=StateGraph(State)
+    for name,node in [("retrieve",retrieve),("generate",generate),("evaluate",check)]: g.add_node(name,node)
+    for a,b in [(START,"retrieve"),("retrieve","generate"),("generate","evaluate"),("evaluate",END)]: g.add_edge(a,b)
+    return g.compile().invoke({"task":task,"provider":provider})
+
+@router.get("/capabilities")
+def capabilities():
+    import importlib.util
+    return {"langgraph_installed":importlib.util.find_spec("langgraph") is not None,"mcp_installed":importlib.util.find_spec("mcp") is not None,"execution":"planning only","git_delivery":"manual review required"}
+
+def mcp_server():
+    from mcp.server.fastmcp import FastMCP
+    server=FastMCP("dishari-readonly")
+    @server.tool()
+    def repository_inventory()->dict:
+        """Return bounded tracked source inventory."""
+        return dna()
+    @server.tool()
+    def change_impact(path:str)->dict:
+        """Return heuristic direct dependency hints."""
+        return impact(dna(),path)
+    return server
+
+if __name__=="__main__":
+    mcp_server().run(transport="stdio")
