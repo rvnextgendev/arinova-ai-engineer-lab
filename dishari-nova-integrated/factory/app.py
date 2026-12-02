@@ -95,3 +95,6 @@ app.include_router(readiness_router)
 
 from factory.agents import router as agents_router
 app.include_router(agents_router)
+
+from factory.orchestration import router as orchestration_router
+app.include_router(orchestration_router)
