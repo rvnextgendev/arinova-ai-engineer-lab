@@ -55,7 +55,10 @@ def run(key:str):
         from factory.intelligence import dna
         report=dna()
         context=json.dumps({"task":task,"files":[f["path"] for f in report["files"]][:80],"instructions":"Propose implementation steps, affected files and tests. Do not execute commands."})
-        if provider=="extractive":
+        if __import__("importlib.util",fromlist=["find_spec"]).find_spec("langgraph") is not None:
+            from factory.orchestration import graph_plan
+            result=json.dumps(graph_plan(task,provider),ensure_ascii=False)
+        elif provider=="extractive":
             result="Review requirements; inspect relevant inventoried files; propose changes; add tests; request human review. No code executed."
         else:
             result=registry.resolve("llm",provider)().answer("Propose a supervised engineering plan",context)
