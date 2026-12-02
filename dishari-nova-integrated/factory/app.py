@@ -87,3 +87,8 @@ def management_presentation():
 @app.get('/presentation/original', response_class=HTMLResponse, include_in_schema=False)
 def original_presentation():
     return (ROOT.parent/'docs'/'Dishari_Nova_Manager_Demo.html').read_text(encoding='utf-8')
+
+from factory.intelligence import router as intelligence_router
+from factory.readiness import router as readiness_router
+app.include_router(intelligence_router)
+app.include_router(readiness_router)
