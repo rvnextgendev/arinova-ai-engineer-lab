@@ -92,3 +92,6 @@ from factory.intelligence import router as intelligence_router
 from factory.readiness import router as readiness_router
 app.include_router(intelligence_router)
 app.include_router(readiness_router)
+
+from factory.agents import router as agents_router
+app.include_router(agents_router)
