@@ -71,3 +71,39 @@ def analyze(change: Change):
         return impact(dna(), change.path)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+from datetime import datetime, timezone
+from uuid import uuid4
+SNAPSHOTS = ROOT/"dishari-nova-integrated"/"logs"/"dna"
+
+@router.post("/snapshots")
+def save_snapshot():
+    report = dna()
+    key = uuid4().hex
+    SNAPSHOTS.mkdir(parents=True, exist_ok=True)
+    report["id"] = key
+    report["created"] = datetime.now(timezone.utc).isoformat()
+    (SNAPSHOTS/(key+".json")).write_text(json.dumps(report), encoding="utf-8")
+    return {"id":key,"fingerprint":report["fingerprint"]}
+
+@router.get("/snapshots")
+def snapshots():
+    return [p.stem for p in sorted(SNAPSHOTS.glob("*.json"), key=lambda p:p.stat().st_mtime, reverse=True)[:100]]
+
+def load_snapshot(key):
+    import re
+    if not re.fullmatch("[0-9a-f]{32}", key):
+        raise HTTPException(400,"Invalid snapshot ID")
+    try:
+        return json.loads((SNAPSHOTS/(key+".json")).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise HTTPException(404,"Snapshot not found")
+
+def compare_reports(old,new):
+    a={f["path"]:f["sha256"] for f in old["files"]}
+    b={f["path"]:f["sha256"] for f in new["files"]}
+    return {"added":sorted(b.keys()-a.keys()),"removed":sorted(a.keys()-b.keys()),"modified":sorted(k for k in a.keys() & b.keys() if a[k]!=b[k]),"partial":bool(old.get("truncated") or new.get("truncated") or old.get("skipped") or new.get("skipped"))}
+
+@router.get("/compare")
+def compare(before:str,after:str):
+    return compare_reports(load_snapshot(before),load_snapshot(after))
