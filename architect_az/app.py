@@ -2,7 +2,8 @@
 import os, json, sqlite3, uuid, pathlib, subprocess, sys, time, secrets
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.responses import HTMLResponse, Response
-from architect_az import metrics
+from architect_az import metrics, access
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict
@@ -15,10 +16,22 @@ ROOT=pathlib.Path(__file__).resolve().parent
 DATA=ROOT/'local-data'
 DATA.mkdir(exist_ok=True)
 app=FastAPI(title="Dishari Nova Architect Studio")
+@app.middleware("http")
+async def enterprise(request,call_next):
+    if os.getenv("STUDIO_AUTH_MODE")!="oidc" or request.url.path=="/": return await call_next(request)
+    try: p=access.authenticate(request.headers.get("authorization",""))
+    except Exception: return JSONResponse({"detail":"Authentication required"},401)
+    if not access.permit(p,request.method,request.url.path): return JSONResponse({"detail":"Access denied"},403)
+    token=access.principal.set(p)
+    try: return await call_next(request)
+    finally: access.principal.reset(token)
 def db():
     from architect_az.storage import connect
     return connect(DATA/'studio.db')
 def auth(authorization: str=Header(default="")):
+    if os.getenv("STUDIO_AUTH_MODE")=="oidc":
+        if access.principal.get() is None: raise HTTPException(401)
+        return
     token=os.environ.get("STUDIO_TOKEN")
     if not token or not secrets.compare_digest(authorization,"Bearer "+token):
         raise HTTPException(401,"Configure STUDIO_TOKEN and provide bearer token")
@@ -28,6 +41,7 @@ class Request(BaseModel):
     project: str
     requirement: str
 class State(TypedDict):
+    owner:str
     live:bool
     coding:bool
     id:str
@@ -42,13 +56,13 @@ def load(id):
     with db() as c:
         r=c.execute("SELECT state FROM runs WHERE id=?",(id,)).fetchone()
     if not r: raise HTTPException(404)
-    return json.loads(r['state'])
+    state=json.loads(r['state']); access.check(state); return state
 def save(s):
     with db() as c:
         c.execute("INSERT OR REPLACE INTO runs VALUES (?,?)",(s["id"],json.dumps(s)))
 def remember(s,kind,content):
     with db() as c:
-        c.execute("INSERT INTO memory(project,kind,content) VALUES (?,?,?)",(s["project"],kind,json.dumps(content)))
+        c.execute("INSERT INTO memory(project,kind,content) VALUES (?,?,?)",(s.get("owner","local")+":"+s["project"],kind,json.dumps(content)))
 def command(args,cwd):
     p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=60)
     if p.returncode: raise RuntimeError((p.stdout+p.stderr)[-3000:])
@@ -62,7 +76,7 @@ def execute(s):
             e[name]={"requirement":s["requirement"],"scope":"fixed reference template; arbitrary requirements require review"}
         elif i==1:
             with db() as c:
-                e[name]=[dict(r) for r in c.execute("SELECT kind,content FROM memory WHERE project=? ORDER BY id DESC LIMIT 10",(s["project"],))]
+                e[name]=[dict(r) for r in c.execute("SELECT kind,content FROM memory WHERE project=? ORDER BY id DESC LIMIT 10",(s.get("owner","local")+":"+s["project"],))]
         elif i==2:
             adr={"decision":"Python local reference application","reason":"portable baseline","alternative":".NET/Angular or FastAPI RAG production implementation"}
             remember(s,"ADR",adr); e[name]=adr
@@ -121,7 +135,7 @@ g=StateGraph(State); g.add_node("execute",execute); g.add_edge(START,"execute");
 @app.post("/runs",dependencies=[Depends(auth)])
 def create(r:Request):
     if r.project not in ("ai","nonai") or not r.requirement.strip() or len(r.requirement)>5000: raise HTTPException(400)
-    s={"live":r.live,"coding":r.coding,"id":str(uuid.uuid4()),"project":r.project,"requirement":r.requirement,"step":0,"events":[],"status":"ready","evidence":{}}
+    s={"owner":access.scope(),"live":r.live,"coding":r.coding,"id":str(uuid.uuid4()),"project":r.project,"requirement":r.requirement,"step":0,"events":[],"status":"ready","evidence":{}}
     save(s); return s
 @app.get("/runs/{id}",dependencies=[Depends(auth)])
 def get(id:str): return load(id)
