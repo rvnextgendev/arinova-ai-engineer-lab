@@ -94,7 +94,9 @@ def execute(s):
             e[name]=command([sys.executable,"-m","pytest","-q","-p","no:cacheprovider"],w)
         elif i==7:
             e[name]={"method":"deterministic test gate","passed":bool(e.get("Test")),"llm_judge":"disabled"}
-            if s.get("live"): e[name]["llm_judge"]=integrations.judge(s["requirement"],e)
+            if s.get("live"):
+                from architect_az.evaluation import evaluate
+                e[name]["llm_judge"]=evaluate(s["requirement"],e)
         elif i==8:
             import ast
             tree=ast.parse((w/'business.py').read_text())
