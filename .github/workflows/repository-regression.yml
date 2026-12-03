@@ -1,0 +1,23 @@
+name: Repository regression
+on:
+  push:
+    branches: [feature/architect-az-foundation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r factory/requirements-studio.txt -r architect_az/requirements.txt
+      - run: python -m compileall -q backend factory learning architect_az tests
+      - run: python -m pytest tests factory architect_az/test_foundation.py -v
+        env:
+          PYTHONPATH: .:factory
+      - run: python -m pip_audit
+        if: always()
