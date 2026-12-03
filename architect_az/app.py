@@ -5,6 +5,9 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict
+from architect_az import integrations
+from threading import RLock
+LOCK=RLock()
 ROOT=pathlib.Path(__file__).resolve().parent
 DATA=ROOT/'local-data'
 DATA.mkdir(exist_ok=True)
@@ -20,9 +23,11 @@ def auth(authorization: str=Header(default="")):
     if not token or not secrets.compare_digest(authorization,"Bearer "+token):
         raise HTTPException(401,"Configure STUDIO_TOKEN and provide bearer token")
 class Request(BaseModel):
+    live: bool = False
     project: str
     requirement: str
 class State(TypedDict):
+    live:bool
     id:str
     project:str
     requirement:str
@@ -63,6 +68,10 @@ def execute(s):
             return {"status":"awaiting_approval"}
         elif i==4:
             e[name]={"agents":["planner","developer","tester","reviewer"],"dependencies":["generate","test","evaluate","security","deliver"]}
+            if s.get("live"):
+                import asyncio
+                e["MCP"]=asyncio.run(integrations.mcp_inventory())
+                e["Architect plan"]=integrations.chat([{"role":"system","content":"Produce a concise architecture plan. No tool actions."},{"role":"user","content":s["requirement"]}])
         elif i==5:
             w.mkdir(exist_ok=True)
             if s["project"]=="ai":
@@ -77,7 +86,8 @@ def execute(s):
         elif i==6:
             e[name]=command([sys.executable,"-m","pytest","-q","-p","no:cacheprovider"],w)
         elif i==7:
-            e[name]={"method":"deterministic test gate","passed":bool(e.get("Test")),"llm_judge":"not integrated"}
+            e[name]={"method":"deterministic test gate","passed":bool(e.get("Test")),"llm_judge":"disabled"}
+            if s.get("live"): e[name]["llm_judge"]=integrations.judge(s["requirement"],e)
         elif i==8:
             import ast
             tree=ast.parse((w/'business.py').read_text())
@@ -98,21 +108,23 @@ g=StateGraph(State); g.add_node("execute",execute); g.add_edge(START,"execute");
 @app.post("/runs",dependencies=[Depends(auth)])
 def create(r:Request):
     if r.project not in ("ai","nonai") or not r.requirement.strip() or len(r.requirement)>5000: raise HTTPException(400)
-    s={"id":str(uuid.uuid4()),"project":r.project,"requirement":r.requirement,"step":0,"events":[],"status":"ready","evidence":{}}
+    s={"live":r.live,"id":str(uuid.uuid4()),"project":r.project,"requirement":r.requirement,"step":0,"events":[],"status":"ready","evidence":{}}
     save(s); return s
 @app.get("/runs/{id}",dependencies=[Depends(auth)])
 def get(id:str): return load(id)
 @app.post("/runs/{id}/advance",dependencies=[Depends(auth)])
 def advance(id:str):
-    s=load(id)
-    if s["status"] not in ("ready","failed"): raise HTTPException(409)
-    s=graph.invoke(s); save(s); return s
+    with LOCK:
+        s=load(id)
+        if s["status"] not in ("ready","failed"): raise HTTPException(409)
+        s=graph.invoke(s); save(s); return s
 @app.post("/runs/{id}/approve",dependencies=[Depends(auth)])
 def approve(id:str):
-    s=load(id)
-    if s["status"]!="awaiting_approval": raise HTTPException(409)
-    s["events"].append({"stage":STAGES[s["step"]],"status":"human approved"})
-    s["step"]+=1; s["status"]="ready"; save(s); return s
+    with LOCK:
+        s=load(id)
+        if s["status"]!="awaiting_approval": raise HTTPException(409)
+        s["events"].append({"stage":STAGES[s["step"]],"status":"human approved"})
+        s["step"]+=1; s["status"]="ready"; save(s); return s
 @app.get("/",response_class=HTMLResponse)
 def ui():
-    return """<!doctype html><meta charset=utf-8><title>Architect Studio</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172554;max-width:1000px;margin:40px auto;padding:20px}section{background:white;padding:24px;border-radius:14px;margin:16px 0}button,input,select,textarea{font:inherit;padding:10px;margin:5px}button{background:#1d4ed8;color:white;border:0;border-radius:6px}textarea{width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Dishari Nova | Architect Studio A-Z</h1><p>Local foundation · real tests and Git commits · fixed reference templates</p><section><input id=t type=password placeholder="Studio token"><select id=p><option value=ai>HR policy (extractive baseline)</option><option value=nonai>Employee leave</option></select><textarea id=r placeholder="Business requirement"></textarea><button onclick="create()">Create project</button><input id=rid placeholder="Run ID"><button onclick="load()">Resume</button></section><section><h2 id=status>Workflow</h2><button onclick="act('advance')">Execute next / retry</button><button onclick="act('approve')">Approve current gate</button><pre id=out></pre></section><script>const el=x=>document.getElementById(x);async function call(path,method='GET',body){try{let res=await fetch(path,{method,headers:{Authorization:'Bearer '+el('t').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let s=await res.json();if(!res.ok)throw Error(JSON.stringify(s));el('rid').value=s.id;el('status').textContent=s.status+' | '+s.step+'/12';el('out').textContent=JSON.stringify(s,null,2)}catch(e){el('out').textContent=e.message}}function create(){call('/runs','POST',{project:el('p').value,requirement:el('r').value})}function load(){call('/runs/'+encodeURIComponent(el('rid').value))}function act(a){call('/runs/'+encodeURIComponent(el('rid').value)+'/'+a,'POST')}</script>"""
+    return """<!doctype html><meta charset=utf-8><title>Architect Studio</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172554;max-width:1000px;margin:40px auto;padding:20px}section{background:white;padding:24px;border-radius:14px;margin:16px 0}button,input,select,textarea{font:inherit;padding:10px;margin:5px}button{background:#1d4ed8;color:white;border:0;border-radius:6px}textarea{width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Dishari Nova | Architect Studio A-Z</h1><p>Local foundation · real tests and Git commits · fixed reference templates</p><section><input id=t type=password placeholder="Studio token"><select id=p><option value=ai>HR policy (extractive baseline)</option><option value=nonai>Employee leave</option></select><label><input type=checkbox id=live> Live LLM and MCP</label><textarea id=r placeholder="Business requirement"></textarea><button onclick="create()">Create project</button><input id=rid placeholder="Run ID"><button onclick="load()">Resume</button></section><section><h2 id=status>Workflow</h2><button onclick="act('advance')">Execute next / retry</button><button onclick="act('approve')">Approve current gate</button><pre id=out></pre></section><script>const el=x=>document.getElementById(x);async function call(path,method='GET',body){try{let res=await fetch(path,{method,headers:{Authorization:'Bearer '+el('t').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let s=await res.json();if(!res.ok)throw Error(JSON.stringify(s));el('rid').value=s.id;el('status').textContent=s.status+' | '+s.step+'/12';el('out').textContent=JSON.stringify(s,null,2)}catch(e){el('out').textContent=e.message}}function create(){call('/runs','POST',{project:el('p').value,requirement:el('r').value,live:el('live').checked})}function load(){call('/runs/'+encodeURIComponent(el('rid').value))}function act(a){call('/runs/'+encodeURIComponent(el('rid').value)+'/'+a,'POST')}</script>"""
