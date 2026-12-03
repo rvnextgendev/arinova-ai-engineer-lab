@@ -37,3 +37,23 @@ jobs:
           trap 'cat /tmp/leave.log' EXIT
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5080/health && break; sleep 2; done
           python architect_az/examples/employee/smoke.py
+  hr:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hr
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: hr
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U hr" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ARINOVA_POLICY_DSN: postgresql://hr:ci-only-password@localhost:5432/hr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r architect_az/requirements.txt reportlab
+      - run: python -m pytest architect_az/test_hr_reference.py -v
