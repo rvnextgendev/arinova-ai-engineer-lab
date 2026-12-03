@@ -122,10 +122,13 @@ def advance(id:str):
     with LOCK:
         s=load(id)
         if s["status"] not in ("ready","failed"): raise HTTPException(409)
+        if sum(x.get("status")=="failed" and x.get("stage")==STAGES[s["step"]] for x in s["events"][max([i+1 for i,x in enumerate(s["events"]) if x.get("status")=="replayed"],default=0):])>=3:
+            s["status"]="dead_letter"; save(s); return s
         with tracer.start_as_current_span("architect.stage") as span:
             span.set_attribute("workflow.id",id)
             span.set_attribute("workflow.stage",STAGES[s["step"]])
-            s=graph.invoke(s)
+            from architect_az.checkpoints import invoke
+            s=invoke(g,graph,s)
             span.set_attribute("workflow.status",s["status"])
             if s["status"]=="failed": span.set_status(Status(StatusCode.ERROR))
             save(s)
@@ -137,6 +140,13 @@ def approve(id:str):
         if s["status"]!="awaiting_approval": raise HTTPException(409)
         s["events"].append({"stage":STAGES[s["step"]],"status":"human approved"})
         s["step"]+=1; s["status"]="ready"; save(s); return s
+@app.post("/runs/{id}/replay",dependencies=[Depends(auth)])
+def replay(id:str):
+    with LOCK:
+        s=load(id)
+        if s["status"]!="dead_letter": raise HTTPException(409)
+        s["events"].append({"stage":STAGES[s["step"]],"status":"replayed"})
+        s["status"]="ready"; save(s); return s
 @app.post("/runs/{id}/cancel",dependencies=[Depends(auth)])
 def cancel(id:str):
     with LOCK:
@@ -147,4 +157,4 @@ def cancel(id:str):
         save(s); return s
 @app.get("/",response_class=HTMLResponse)
 def ui():
-    return """<!doctype html><meta charset=utf-8><title>Architect Studio</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172554;max-width:1000px;margin:40px auto;padding:20px}section{background:white;padding:24px;border-radius:14px;margin:16px 0}button,input,select,textarea{font:inherit;padding:10px;margin:5px}button{background:#1d4ed8;color:white;border:0;border-radius:6px}textarea{width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Dishari Nova | Architect Studio A-Z</h1><p>Local foundation · real tests and Git commits · fixed reference templates</p><section><input id=t type=password placeholder="Studio token"><select id=p><option value=ai>HR policy (extractive baseline)</option><option value=nonai>Employee leave</option></select><label><input type=checkbox id=live> Live LLM and MCP</label><label><input type=checkbox id=coding> OpenHands candidate (review only)</label><textarea id=r placeholder="Business requirement"></textarea><button onclick="create()">Create project</button><input id=rid placeholder="Run ID"><button onclick="load()">Resume</button></section><section><h2 id=status>Workflow</h2><button onclick="act('advance')">Execute next / retry</button><button onclick="act('approve')">Approve current gate</button><button onclick="act(\'cancel\')">Cancel between stages</button><pre id=out></pre></section><script>const el=x=>document.getElementById(x);async function call(path,method='GET',body){try{let res=await fetch(path,{method,headers:{Authorization:'Bearer '+el('t').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let s=await res.json();if(!res.ok)throw Error(JSON.stringify(s));el('rid').value=s.id;el('status').textContent=s.status+' | '+s.step+'/12';el('out').textContent=JSON.stringify(s,null,2)}catch(e){el('out').textContent=e.message}}function create(){call('/runs','POST',{project:el('p').value,requirement:el('r').value,live:el('live').checked,coding:el('coding').checked})}function load(){call('/runs/'+encodeURIComponent(el('rid').value))}function act(a){call('/runs/'+encodeURIComponent(el('rid').value)+'/'+a,'POST')}</script>"""
+    return """<!doctype html><meta charset=utf-8><title>Architect Studio</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172554;max-width:1000px;margin:40px auto;padding:20px}section{background:white;padding:24px;border-radius:14px;margin:16px 0}button,input,select,textarea{font:inherit;padding:10px;margin:5px}button{background:#1d4ed8;color:white;border:0;border-radius:6px}textarea{width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Dishari Nova | Architect Studio A-Z</h1><p>Local foundation · real tests and Git commits · fixed reference templates</p><section><input id=t type=password placeholder="Studio token"><select id=p><option value=ai>HR policy (extractive baseline)</option><option value=nonai>Employee leave</option></select><label><input type=checkbox id=live> Live LLM and MCP</label><label><input type=checkbox id=coding> OpenHands candidate (review only)</label><textarea id=r placeholder="Business requirement"></textarea><button onclick="create()">Create project</button><input id=rid placeholder="Run ID"><button onclick="load()">Resume</button></section><section><h2 id=status>Workflow</h2><button onclick="act('advance')">Execute next / retry</button><button onclick="act('approve')">Approve current gate</button><button onclick="act(\'cancel\')">Cancel between stages</button><button onclick="act(\'replay\')">Replay dead letter</button><pre id=out></pre></section><script>const el=x=>document.getElementById(x);async function call(path,method='GET',body){try{let res=await fetch(path,{method,headers:{Authorization:'Bearer '+el('t').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let s=await res.json();if(!res.ok)throw Error(JSON.stringify(s));el('rid').value=s.id;el('status').textContent=s.status+' | '+s.step+'/12';el('out').textContent=JSON.stringify(s,null,2)}catch(e){el('out').textContent=e.message}}function create(){call('/runs','POST',{project:el('p').value,requirement:el('r').value,live:el('live').checked,coding:el('coding').checked})}function load(){call('/runs/'+encodeURIComponent(el('rid').value))}function act(a){call('/runs/'+encodeURIComponent(el('rid').value)+'/'+a,'POST')}</script>"""
