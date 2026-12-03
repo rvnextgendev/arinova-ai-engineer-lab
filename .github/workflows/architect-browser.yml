@@ -1,0 +1,25 @@
+name: Architect browser regression
+on:
+  push:
+    branches: [feature/architect-az-foundation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    env:
+      STUDIO_TOKEN: ci-browser-only-token
+      STUDIO_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r architect_az/requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: |
+          python -m uvicorn architect_az.app:app --port 8795 > /tmp/studio.log 2>&1 &
+          trap 'cat /tmp/studio.log' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8795/ && break; sleep 1; done
+          python -m pytest architect_az/test_browser.py architect_az/test_access.py -v
