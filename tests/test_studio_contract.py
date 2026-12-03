@@ -5,7 +5,8 @@ STUDIO = (Path(__file__).resolve().parents[1] / "backend" / "studio.html").read_
 
 def test_request_timeout_cleanup():
     assert "new AbortController()" in STUDIO
-    assert "finally{clearTimeout(timer)}" in STUDIO
+    assert "finally{clearTimeout(timer);" in STUDIO
+    assert "clearTimeout(timerPoll)" in STUDIO
 
 def test_comparison_reports_errors():
     assert "partialFailure:!!(results.standard.error||results.deep.error)" in STUDIO
