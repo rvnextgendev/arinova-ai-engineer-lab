@@ -30,15 +30,23 @@ def router(auth,load):
         rrf_k:int=Field(default=60,ge=1,le=100)
         min_similarity:float=Field(default=0,ge=0,le=1)
         source:str|None=Field(default=None,max_length=255)
+        rerank:bool=False
     @api.post("/{id}/search")
     def advanced(id:str,q:SearchSettings):
         from architect_az.advanced_search import search
         scope=domain(id)
         with connection() as conn:
             policy_hybrid.initialize(conn)
-            try: rows=search(conn,scope,**q.model_dump())
+            try:
+                settings=q.model_dump(exclude={"rerank"})
+                if q.rerank: settings["top_k"]=min(20,q.candidates)
+                rows=search(conn,scope,**settings)
             except ValueError as ex: raise HTTPException(400,str(ex))
-        return {"results":rows,"settings":q.model_dump(),"method":"weighted RRF","answer_generated":False}
+        if q.rerank:
+            from architect_az.reranker import rerank
+            try: rows=rerank(q.question,rows,q.top_k)
+            except Exception as ex: raise HTTPException(503,"Cross-encoder unavailable; install optional reranker dependencies and configure model") from ex
+        return {"results":rows,"settings":q.model_dump(),"method":"weighted RRF + cross-encoder" if q.rerank else "weighted RRF","answer_generated":False}
     @api.post("/{id}/upload")
     def upload(id:str,file:UploadFile=File(...)):
         scope=domain(id)
