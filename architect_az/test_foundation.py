@@ -44,3 +44,18 @@ def test_cancel(client):
     url="/runs/"+s["id"]
     assert client.post(url+"/cancel").json()["status"]=="cancelled"
     assert client.post(url+"/advance").status_code==409
+
+def test_dead_letter_replay(client, monkeypatch):
+    s=client.post("/runs",json={"project":"ai","requirement":"retry test"}).json()
+    url="/runs/"+s["id"]
+    from architect_az import checkpoints
+    original=checkpoints.invoke
+    def fail(builder, graph, state):
+        return {**state,"status":"failed","events":state["events"]+[{"stage":"Requirements","status":"failed"}]}
+    monkeypatch.setattr(checkpoints,"invoke",fail)
+    for _ in range(3):
+        assert client.post(url+"/advance").json()["status"]=="failed"
+    assert client.post(url+"/advance").json()["status"]=="dead_letter"
+    assert client.post(url+"/replay").json()["status"]=="ready"
+    monkeypatch.setattr(checkpoints,"invoke",original)
+    assert client.post(url+"/advance").json()["step"]==1
