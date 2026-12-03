@@ -1,0 +1,39 @@
+name: Reference applications
+on:
+  push:
+    branches: [feature/architect-az-foundation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  employee:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: leave
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: leave
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U leave" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      LEAVE_DATABASE_URL: Host=localhost;Database=leave;Username=leave;Password=ci-only-password
+      LEAVE_EMPLOYEE_TOKEN: ci-employee-token-only
+      LEAVE_MANAGER_TOKEN: ci-manager-token-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: dotnet build architect_az/examples/employee/Employee.csproj
+      - run: npm install && npm run build
+        working-directory: architect_az/examples/employee-ui
+      - run: |
+          dotnet run --no-build --project architect_az/examples/employee/Employee.csproj --urls http://127.0.0.1:5080 > /tmp/leave.log 2>&1 &
+          trap 'cat /tmp/leave.log' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5080/health && break; sleep 2; done
+          python architect_az/examples/employee/smoke.py
