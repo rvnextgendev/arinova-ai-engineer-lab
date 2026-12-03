@@ -1,0 +1,20 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9095:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./studio-token.txt:/run/secrets/studio_token:ro
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports:
+      - "127.0.0.1:3005:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set GRAFANA_PASSWORD}
+    volumes:
+      - ./datasource.yml:/etc/grafana/provisioning/datasources/studio.yml:ro
+      - ./provider.yml:/etc/grafana/provisioning/dashboards/studio.yml:ro
+      - ./dashboard.json:/var/lib/grafana/dashboards/studio.json:ro
