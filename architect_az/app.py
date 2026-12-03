@@ -1,0 +1,118 @@
+"""Local A-Z foundation. Run: python -m uvicorn architect_az.app:app --port 8795"""
+import os, json, sqlite3, uuid, pathlib, subprocess, sys, time, secrets
+from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+from langgraph.graph import StateGraph, START, END
+from typing import TypedDict
+ROOT=pathlib.Path(__file__).resolve().parent
+DATA=ROOT/'local-data'
+DATA.mkdir(exist_ok=True)
+app=FastAPI(title="Dishari Nova Architect Studio")
+def db():
+    c=sqlite3.connect(DATA/'studio.db', timeout=15)
+    c.row_factory=sqlite3.Row
+    c.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, project TEXT, kind TEXT, content TEXT)")
+    return c
+def auth(authorization: str=Header(default="")):
+    token=os.environ.get("STUDIO_TOKEN")
+    if not token or not secrets.compare_digest(authorization,"Bearer "+token):
+        raise HTTPException(401,"Configure STUDIO_TOKEN and provide bearer token")
+class Request(BaseModel):
+    project: str
+    requirement: str
+class State(TypedDict):
+    id:str
+    project:str
+    requirement:str
+    step:int
+    events:list
+    status:str
+    evidence:dict
+STAGES=["Requirements","Memory","Architecture ADR","Architecture approval","Planning","Generate","Test","Evaluation","Security","Delivery approval","Git commit","Learning"]
+def load(id):
+    with db() as c:
+        r=c.execute("SELECT state FROM runs WHERE id=?",(id,)).fetchone()
+    if not r: raise HTTPException(404)
+    return json.loads(r[0])
+def save(s):
+    with db() as c:
+        c.execute("INSERT OR REPLACE INTO runs VALUES (?,?)",(s["id"],json.dumps(s)))
+def remember(s,kind,content):
+    with db() as c:
+        c.execute("INSERT INTO memory(project,kind,content) VALUES (?,?,?)",(s["project"],kind,json.dumps(content)))
+def command(args,cwd):
+    p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=60)
+    if p.returncode: raise RuntimeError((p.stdout+p.stderr)[-3000:])
+    return (p.stdout+p.stderr)[-3000:]
+def workspace(s):
+    return DATA/s["id"]
+def execute(s):
+    i=s["step"]; name=STAGES[i]; w=workspace(s); e=s["evidence"]; start=time.monotonic()
+    try:
+        if i==0:
+            e[name]={"requirement":s["requirement"],"scope":"fixed reference template; arbitrary requirements require review"}
+        elif i==1:
+            with db() as c:
+                e[name]=[dict(r) for r in c.execute("SELECT kind,content FROM memory WHERE project=? ORDER BY id DESC LIMIT 10",(s["project"],))]
+        elif i==2:
+            adr={"decision":"Python local reference application","reason":"portable baseline","alternative":".NET/Angular or FastAPI RAG production implementation"}
+            remember(s,"ADR",adr); e[name]=adr
+        elif i in (3,9):
+            return {"status":"awaiting_approval"}
+        elif i==4:
+            e[name]={"agents":["planner","developer","tester","reviewer"],"dependencies":["generate","test","evaluate","security","deliver"]}
+        elif i==5:
+            w.mkdir(exist_ok=True)
+            if s["project"]=="ai":
+                source='def answer(question, policy):\n    words=set(question.lower().split())\n    lines=policy.splitlines()\n    ranked=sorted(enumerate(lines,1),key=lambda x:len(words & set(x[1].lower().split())),reverse=True)\n    if not ranked or not words & set(ranked[0][1].lower().split()): return {"answer":"Not found","citation":None}\n    return {"answer":ranked[0][1],"citation":ranked[0][0]}\n'
+                test='from business import answer\ndef test_answer():\n    assert answer("leave","Annual leave is 20 days")["citation"]==1\n    assert answer("unknown","Annual leave")["citation"] is None\n'
+            else:
+                source='def request_leave(days,balance):\n    if type(days) is not int or days<=0 or days>balance: raise ValueError("Invalid leave")\n    return {"status":"pending","remaining":balance-days}\n'
+                test='from business import request_leave\nimport pytest\ndef test_leave():\n    assert request_leave(2,5)["remaining"]==3\n    with pytest.raises(ValueError): request_leave(6,5)\n'
+            (w/'business.py').write_text(source); (w/'test_business.py').write_text(test)
+            (w/'README.md').write_text("# Reference application\n"+s["requirement"])
+            e[name]=["business.py","test_business.py","README.md"]
+        elif i==6:
+            e[name]=command([sys.executable,"-m","pytest","-q","-p","no:cacheprovider"],w)
+        elif i==7:
+            e[name]={"method":"deterministic test gate","passed":bool(e.get("Test")),"llm_judge":"not integrated"}
+        elif i==8:
+            import ast
+            tree=ast.parse((w/'business.py').read_text())
+            assert not any(isinstance(n,(ast.Import,ast.ImportFrom)) for n in ast.walk(tree))
+            e[name]={"static_template_check":"passed","production_security":"not validated"}
+        elif i==10:
+            if not (w/'.git').exists(): command(["git","init"],w)
+            command(["git","add","business.py","test_business.py","README.md"],w)
+            command(["git","-c","user.name=Dishari Nova","-c","user.email=studio@localhost","commit","-m","Generate reference application"],w)
+            e[name]={"commit":command(["git","rev-parse","HEAD"],w).strip(),"remote_push":"not configured"}
+        elif i==11:
+            remember(s,"lesson",{"tests":e["Test"],"commit":e["Git commit"]})
+            e[name]="Validated test and commit evidence stored"
+        return {"step":i+1,"status":"complete" if i+1==len(STAGES) else "ready","evidence":e,"events":s["events"]+[{"stage":name,"status":"passed","seconds":round(time.monotonic()-start,3)}]}
+    except Exception as ex:
+        return {"status":"failed","events":s["events"]+[{"stage":name,"status":"failed","error":str(ex)}]}
+g=StateGraph(State); g.add_node("execute",execute); g.add_edge(START,"execute"); g.add_edge("execute",END); graph=g.compile()
+@app.post("/runs",dependencies=[Depends(auth)])
+def create(r:Request):
+    if r.project not in ("ai","nonai") or not r.requirement.strip() or len(r.requirement)>5000: raise HTTPException(400)
+    s={"id":str(uuid.uuid4()),"project":r.project,"requirement":r.requirement,"step":0,"events":[],"status":"ready","evidence":{}}
+    save(s); return s
+@app.get("/runs/{id}",dependencies=[Depends(auth)])
+def get(id:str): return load(id)
+@app.post("/runs/{id}/advance",dependencies=[Depends(auth)])
+def advance(id:str):
+    s=load(id)
+    if s["status"] not in ("ready","failed"): raise HTTPException(409)
+    s=graph.invoke(s); save(s); return s
+@app.post("/runs/{id}/approve",dependencies=[Depends(auth)])
+def approve(id:str):
+    s=load(id)
+    if s["status"]!="awaiting_approval": raise HTTPException(409)
+    s["events"].append({"stage":STAGES[s["step"]],"status":"human approved"})
+    s["step"]+=1; s["status"]="ready"; save(s); return s
+@app.get("/",response_class=HTMLResponse)
+def ui():
+    return """<!doctype html><meta charset=utf-8><title>Architect Studio</title><style>body{font:16px system-ui;background:#f1f5f9;color:#172554;max-width:1000px;margin:40px auto;padding:20px}section{background:white;padding:24px;border-radius:14px;margin:16px 0}button,input,select,textarea{font:inherit;padding:10px;margin:5px}button{background:#1d4ed8;color:white;border:0;border-radius:6px}textarea{width:90%}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Dishari Nova | Architect Studio A-Z</h1><p>Local foundation · real tests and Git commits · fixed reference templates</p><section><input id=t type=password placeholder="Studio token"><select id=p><option value=ai>HR policy (extractive baseline)</option><option value=nonai>Employee leave</option></select><textarea id=r placeholder="Business requirement"></textarea><button onclick="create()">Create project</button><input id=rid placeholder="Run ID"><button onclick="load()">Resume</button></section><section><h2 id=status>Workflow</h2><button onclick="act('advance')">Execute next / retry</button><button onclick="act('approve')">Approve current gate</button><pre id=out></pre></section><script>const el=x=>document.getElementById(x);async function call(path,method='GET',body){try{let res=await fetch(path,{method,headers:{Authorization:'Bearer '+el('t').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let s=await res.json();if(!res.ok)throw Error(JSON.stringify(s));el('rid').value=s.id;el('status').textContent=s.status+' | '+s.step+'/12';el('out').textContent=JSON.stringify(s,null,2)}catch(e){el('out').textContent=e.message}}function create(){call('/runs','POST',{project:el('p').value,requirement:el('r').value})}function load(){call('/runs/'+encodeURIComponent(el('rid').value))}function act(a){call('/runs/'+encodeURIComponent(el('rid').value)+'/'+a,'POST')}</script>"""
