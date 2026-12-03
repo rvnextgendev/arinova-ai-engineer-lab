@@ -33,8 +33,14 @@ def test_complete_workflow(client, project):
     assert state["evidence"]["Git commit"]["commit"]
     assert "passed" in state["evidence"]["Test"]
     with studio.db() as connection:
-        assert connection.execute("SELECT count(*) FROM memory WHERE project=?", (project,)).fetchone()[0] == 2
+        assert connection.execute("SELECT count(*) AS total FROM memory WHERE project=?", (project,)).fetchone()["total"] == 2
 
 def test_auth_and_validation(client):
     assert TestClient(studio.app).post("/runs",json={"project":"ai","requirement":"x"}).status_code == 401
     assert client.post("/runs",json={"project":"invalid","requirement":"x"}).status_code == 400
+
+def test_cancel(client):
+    s=client.post("/runs",json={"project":"ai","requirement":"cancel test"}).json()
+    url="/runs/"+s["id"]
+    assert client.post(url+"/cancel").json()["status"]=="cancelled"
+    assert client.post(url+"/advance").status_code==409
