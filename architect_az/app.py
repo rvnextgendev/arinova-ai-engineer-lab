@@ -2,7 +2,7 @@
 import os, json, sqlite3, uuid, pathlib, subprocess, sys, time, secrets
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.responses import HTMLResponse, Response
-from architect_az import metrics, access
+from architect_az import metrics, access, recovery
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from langgraph.graph import StateGraph, START, END
@@ -112,6 +112,10 @@ def execute(s):
             if s.get("live"):
                 from architect_az.evaluation import evaluate
                 e[name]["llm_judge"]=evaluate(s["requirement"],e)
+                if s.get("coding") and e[name]["llm_judge"]["needs_revision"]:
+                    e["OpenHands review"]=integrations.openhands(w,s["requirement"]+"\nReview feedback: "+json.dumps(e[name]["llm_judge"]["assessment"]))
+                    e["OpenHands review"]["applied"]=False
+                    e[name]["correction"]="Revised candidate generated; sandbox test and human approval required"
         elif i==8:
             import ast
             tree=ast.parse((w/'business.py').read_text())
@@ -123,7 +127,8 @@ def execute(s):
             verify(w)
             command(["git","add","business.py","test_business.py","README.md","reference"],w)
             if e.get("Approved candidate"): command(["git","add","approved-candidate.txt"],w)
-            command(["git","-c","user.name=Dishari Nova","-c","user.email=studio@localhost","commit","-m","Generate reference application"],w)
+            if command(["git","status","--porcelain","--untracked-files=no"],w).strip():
+                command(["git","-c","user.name=Dishari Nova","-c","user.email=studio@localhost","commit","-m","Generate reference application"],w)
             e[name]={"commit":command(["git","rev-parse","HEAD"],w).strip(),"remote_push":"not configured"}
         elif i==11:
             remember(s,"lesson",{"tests":e["Test"],"commit":e["Git commit"]})
@@ -141,7 +146,7 @@ def create(r:Request):
 def get(id:str): return load(id)
 @app.post("/runs/{id}/advance",dependencies=[Depends(auth)])
 def advance(id:str):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         if s["status"] not in ("ready","failed"): raise HTTPException(409)
         if sum(x.get("status")=="failed" and x.get("stage")==STAGES[s["step"]] for x in s["events"][max([i+1 for i,x in enumerate(s["events"]) if x.get("status")=="replayed"],default=0):])>=3:
@@ -160,21 +165,21 @@ def advance(id:str):
         return s
 @app.post("/runs/{id}/approve",dependencies=[Depends(auth)])
 def approve(id:str):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         if s["status"]!="awaiting_approval": raise HTTPException(409)
         s["events"].append({"stage":STAGES[s["step"]],"status":"human approved"})
         s["step"]+=1; s["status"]="ready"; save(s); return s
 @app.post("/runs/{id}/replay",dependencies=[Depends(auth)])
 def replay(id:str):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         if s["status"]!="dead_letter": raise HTTPException(409)
         s["events"].append({"stage":STAGES[s["step"]],"status":"replayed"})
         s["status"]="ready"; save(s); return s
 @app.post("/runs/{id}/cancel",dependencies=[Depends(auth)])
 def cancel(id:str):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         if s["status"] not in ("ready","failed","awaiting_approval"): raise HTTPException(409)
         s["status"]="cancelled"
@@ -184,7 +189,7 @@ from architect_az.hr_reference import router as hr_router
 app.include_router(hr_router(auth,load))
 @app.post("/runs/{id}/deliver",dependencies=[Depends(auth)])
 def deliver_remote(id:str):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         if s["status"]!="complete" or not any(x.get("stage")=="Delivery approval" and x.get("status")=="human approved" for x in s["events"]): raise HTTPException(409,"Completed approved run required")
         if s["evidence"].get("Remote delivery"): return s
@@ -196,7 +201,7 @@ class CandidateApproval(BaseModel):
     digest:str
 @app.post("/runs/{id}/candidate",dependencies=[Depends(auth)])
 def approve_candidate(id:str,request:CandidateApproval):
-    with LOCK:
+    with LOCK, recovery.lock(id):
         s=load(id)
         review=s["evidence"].get("OpenHands review")
         if not review or s["status"]!="awaiting_approval" or s["step"]!=9: raise HTTPException(409,"Delivery review required")
