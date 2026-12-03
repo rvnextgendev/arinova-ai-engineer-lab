@@ -21,6 +21,24 @@ def router(auth,load):
     class Question(BaseModel):
         question:str=Field(min_length=1,max_length=1200)
         generate:bool=False
+    class SearchSettings(BaseModel):
+        question:str=Field(min_length=1,max_length=1200)
+        top_k:int=Field(default=5,ge=1,le=20)
+        candidates:int=Field(default=20,ge=1,le=100)
+        vector_weight:float=Field(default=1,ge=0,le=2)
+        keyword_weight:float=Field(default=1,ge=0,le=2)
+        rrf_k:int=Field(default=60,ge=1,le=100)
+        min_similarity:float=Field(default=0,ge=0,le=1)
+        source:str|None=Field(default=None,max_length=255)
+    @api.post("/{id}/search")
+    def advanced(id:str,q:SearchSettings):
+        from architect_az.advanced_search import search
+        scope=domain(id)
+        with connection() as conn:
+            policy_hybrid.initialize(conn)
+            try: rows=search(conn,scope,**q.model_dump())
+            except ValueError as ex: raise HTTPException(400,str(ex))
+        return {"results":rows,"settings":q.model_dump(),"method":"weighted RRF","answer_generated":False}
     @api.post("/{id}/upload")
     def upload(id:str,file:UploadFile=File(...)):
         scope=domain(id)
