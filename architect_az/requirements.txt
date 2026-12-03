@@ -16,3 +16,5 @@ langgraph-checkpoint-postgres>=2,<4
 
 pypdf>=5,<7
 python-multipart>=0.0.20,<1
+
+prometheus-client>=0.21,<1
