@@ -107,6 +107,7 @@ def execute(s):
             from architect_az.reference_delivery import verify
             verify(w)
             command(["git","add","business.py","test_business.py","README.md","reference"],w)
+            if e.get("Approved candidate"): command(["git","add","approved-candidate.txt"],w)
             command(["git","-c","user.name=Dishari Nova","-c","user.email=studio@localhost","commit","-m","Generate reference application"],w)
             e[name]={"commit":command(["git","rev-parse","HEAD"],w).strip(),"remote_push":"not configured"}
         elif i==11:
@@ -172,6 +173,18 @@ def deliver_remote(id:str):
         from architect_az.remote_delivery import deliver
         try: s["evidence"]["Remote delivery"]=deliver(workspace(s),id)
         except Exception as ex: raise HTTPException(503,str(ex))
+        save(s); return s
+class CandidateApproval(BaseModel):
+    digest:str
+@app.post("/runs/{id}/candidate",dependencies=[Depends(auth)])
+def approve_candidate(id:str,request:CandidateApproval):
+    with LOCK:
+        s=load(id)
+        review=s["evidence"].get("OpenHands review")
+        if not review or s["status"]!="awaiting_approval" or s["step"]!=9: raise HTTPException(409,"Delivery review required")
+        from architect_az.candidate import promote
+        try: s["evidence"]["Approved candidate"]=promote(workspace(s),review["job"],request.digest)
+        except Exception as ex: raise HTTPException(409,str(ex))
         save(s); return s
 @app.get("/",response_class=HTMLResponse)
 def ui():
