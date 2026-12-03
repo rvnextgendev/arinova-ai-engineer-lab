@@ -3,6 +3,7 @@ from fastapi import HTTPException
 from contextvars import ContextVar
 principal=ContextVar("studio_principal",default=None)
 def authenticate(header):
+    if os.getenv("ARINOVA_AUTH_MODE")!="oidc": raise ValueError("OIDC configuration required")
     from factory.enterprise_auth import authenticate as verify
     p=verify(header)
     if not isinstance(p.get("projects"),list) or not isinstance(p.get("roles"),list): raise ValueError("Invalid claims")
