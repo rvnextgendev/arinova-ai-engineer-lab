@@ -6,6 +6,8 @@ from pydantic import BaseModel
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict
 from architect_az import integrations
+from architect_az.telemetry import tracer
+from opentelemetry.trace import Status, StatusCode
 from threading import RLock
 LOCK=RLock()
 ROOT=pathlib.Path(__file__).resolve().parent
@@ -120,7 +122,14 @@ def advance(id:str):
     with LOCK:
         s=load(id)
         if s["status"] not in ("ready","failed"): raise HTTPException(409)
-        s=graph.invoke(s); save(s); return s
+        with tracer.start_as_current_span("architect.stage") as span:
+            span.set_attribute("workflow.id",id)
+            span.set_attribute("workflow.stage",STAGES[s["step"]])
+            s=graph.invoke(s)
+            span.set_attribute("workflow.status",s["status"])
+            if s["status"]=="failed": span.set_status(Status(StatusCode.ERROR))
+            save(s)
+        return s
 @app.post("/runs/{id}/approve",dependencies=[Depends(auth)])
 def approve(id:str):
     with LOCK:
