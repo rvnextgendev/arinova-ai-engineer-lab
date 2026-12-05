@@ -192,7 +192,31 @@ def execute(job, requirement):
                     break
                 else:
                     event(job, "No further fallback engine available", engine=previous)
-            generate(job, prompt)
+            try:
+                generate(job, prompt)
+            except RuntimeError as exc:
+                event(job, "Generation engine failed", engine=job.get("active_engine", job.get("engine", "openhands")), error=str(exc))
+                if job.get("engine") != "direct":
+                    raise
+                previous = job.get("active_engine", "direct")
+                candidates = ["aider", "openhands"] if previous == "direct" else ["openhands"] if previous == "aider" else []
+                for candidate in candidates:
+                    image = os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if candidate == "aider" else IMAGE
+                    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=20)
+                    if probe.returncode:
+                        event(job, "Fallback engine unavailable", engine=candidate, image=image)
+                        continue
+                    with LOCK:
+                        job["active_engine"] = candidate
+                    event(job, "Switching generation engine", previous=previous, engine=candidate, reason="generation failure")
+                    try:
+                        generate(job, prompt)
+                        break
+                    except RuntimeError as failure:
+                        event(job, "Generation engine failed", engine=candidate, error=str(failure))
+                        previous = candidate
+                else:
+                    raise RuntimeError("Generation failed; available fallback engines exhausted") from exc
             return {}
 
         def evaluation(state: State):
