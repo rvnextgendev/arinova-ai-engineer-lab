@@ -20,7 +20,7 @@ def env(tmp_path, monkeypatch):
     return TestClient(app)
 
 def job(mode="new"):
-    j = dict(id="abc123", status="running", mode=mode, repository="employee-demo", base_branch="main", events=[])
+    j = dict(id="abc123", status="running", model="llama3.2:3b", mode=mode, repository="employee-demo", base_branch="main", events=[])
     c.JOBS[j["id"]] = j
     (c.ROOT/j["id"]).mkdir()
     return j
@@ -32,6 +32,8 @@ def test_repair_and_approval(env, monkeypatch):
     j = job()
     phases = []
     def worker(j, phase, script, args, network):
+        if phase == "generate":
+            assert args[0] == j["model"]
         phases.append(phase)
         c.event(j, phase, output="test failure")
         if phase == "generate":
@@ -92,3 +94,16 @@ def test_local_worker_disables_reasoning():
     options = {k.arg: k.value for k in call.keywords}
     assert ast.literal_eval(options["reasoning_effort"]) == "none"
     assert ast.literal_eval(options["enable_encrypted_reasoning"]) is False
+
+
+def test_explicit_model_selection(env, monkeypatch):
+    monkeypatch.setattr(c, "MODEL", "qwen2.5-coder:7b")
+    monkeypatch.setattr(c.threading.Thread, "start", lambda self: None)
+    response = env.post("/api/codegen/jobs", json={"requirements":"make app", "model":"llama3.2:3b"})
+    assert response.status_code == 202
+    assert response.json()["model"] == "llama3.2:3b"
+    assert c.JOBS[response.json()["id"]]["model"] == "llama3.2:3b"
+
+
+def test_unknown_model_rejected(env):
+    assert env.post("/api/codegen/jobs", json={"requirements":"make app", "model":"unknown"}).status_code == 400
