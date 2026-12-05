@@ -37,15 +37,20 @@ async function generateCode(){
  const old=$('cgFiles').value;cgFiles=v.files||{};$('cgFiles').replaceChildren();
  for(const name of Object.keys(cgFiles)){const o=document.createElement('option');o.value=name;o.textContent=name;$('cgFiles').append(o)}
  if(old in cgFiles)$('cgFiles').value=old;showCode();
- if(v.status!=='running'){cgJob=v;$('cgDeliver').disabled=v.status!=='passed'||v.mode==='local';break;}
+ if(v.status!=='running'){cgJob=v;$('cgDeliver').disabled=v.status!=='passed';break;}
  await new Promise(resolve=>setTimeout(resolve,2000));
  }
  }catch(e){$('cgLog').textContent=String(e)}finally{b.disabled=false}
 }
 async function deliverCode(){
- if(!cgJob||!confirm('Approve evaluated source and push to configured internal repository '+cgJob.repository+'?'))return;
+ if(!cgJob)return;
+ const repository=cgJob.mode==='local'?$('cgRepo').value.trim():cgJob.repository;
+ if(!repository){$('cgDelivery').textContent='Enter a new private repository name in the Repository name field above.';return;}
+ if(!confirm('Approve evaluated source and push to configured internal repository '+repository+'?'))return;
  $('cgDeliver').disabled=true;
- await request('/api/codegen/jobs/'+encodeURIComponent(cgJob.id)+'/deliver',post({approve:true}),$('cgDelivery'));
+ await request('/api/codegen/jobs/'+encodeURIComponent(cgJob.id)+'/deliver',post({approve:true,repository}),$('cgDelivery'));
+ const status=await request('/api/codegen/jobs/'+encodeURIComponent(cgJob.id),{},$('cgLog'));
+ if(status){cgJob=status;$('cgDeliver').disabled=status.status!=='passed';}
 }
 show('Overview');loadProviders();history();
 </script></html>
