@@ -15,7 +15,7 @@ import sys
 from openhands.sdk import LLM, Agent, Conversation, Tool
 from openhands.tools.terminal import TerminalTool
 from openhands.tools.file_editor import FileEditorTool
-llm = LLM(model='ollama_chat/' + sys.argv[1], base_url='http://host.docker.internal:11434', api_key='local-ollama', drop_params=True)
+llm = LLM(model='ollama_chat/' + sys.argv[1], base_url='http://host.docker.internal:11434', api_key='local-ollama', drop_params=True, reasoning_effort='none', enable_encrypted_reasoning=False)
 agent = Agent(llm=llm, tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)])
 conversation = Conversation(agent=agent, workspace='/workspace', max_iteration_per_run=30)
 conversation.send_message('Implement the requirement in /workspace. If source already exists, inspect and preserve unrelated functionality. Write actual files, including tests using unittest and README. Use only Python standard library. Do not access secrets or external services. Requirement: ' + sys.argv[2])
