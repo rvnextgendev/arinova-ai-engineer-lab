@@ -270,6 +270,7 @@ def source_digest(root):
 
 class Delivery(BaseModel):
     approve: bool = False
+    repository: str = ''
 
 @router.post("/jobs/{ident}/deliver")
 def deliver(ident: str, req: Delivery):
@@ -277,8 +278,11 @@ def deliver(ident: str, req: Delivery):
         job = JOBS.get(ident)
         if not job:
             raise HTTPException(404, "Unknown job")
-        if not req.approve or job["status"] != "passed" or job["mode"] == "local":
+        if not req.approve or job["status"] != "passed":
             raise HTTPException(409, "Passing evaluation and explicit approval required")
+        if job["mode"] == "local":
+            validate_target(Requirement(requirements="Publish reviewed source", mode="new", repository=req.repository))
+            job.update(mode="new", repository=req.repository)
         job["status"] = "delivering"
     try:
         src = ROOT/ident
