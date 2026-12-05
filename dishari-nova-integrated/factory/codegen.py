@@ -1,5 +1,5 @@
 """Local-only real OpenHands generation. Never mount the source repository or credentials."""
-import os, json, subprocess, threading, time, uuid, tempfile
+import os, json, subprocess, threading, time, uuid, tempfile, re, shutil, hashlib
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -18,7 +18,7 @@ from openhands.tools.file_editor import FileEditorTool
 llm = LLM(model='ollama_chat/' + sys.argv[1], base_url='http://host.docker.internal:11434', api_key='local-ollama', drop_params=True)
 agent = Agent(llm=llm, tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)])
 conversation = Conversation(agent=agent, workspace='/workspace', max_iteration_per_run=30)
-conversation.send_message('Create a small Python project in /workspace. Write actual files, including tests using unittest and README. Use only Python standard library. Do not access secrets or external services. Requirement: ' + sys.argv[2])
+conversation.send_message('Implement the requirement in /workspace. If source already exists, inspect and preserve unrelated functionality. Write actual files, including tests using unittest and README. Use only Python standard library. Do not access secrets or external services. Requirement: ' + sys.argv[2])
 conversation.run()
 """
 CHECK = """
@@ -41,6 +41,9 @@ raise SystemExit(0 if result.wasSuccessful() else 1)
 """
 class Requirement(BaseModel):
     requirements: str = Field(min_length=5, max_length=4000)
+    mode: str = 'local'
+    repository: str = ''
+    base_branch: str = 'main'
 
 def snapshot(job):
     with LOCK:
@@ -74,12 +77,22 @@ def run_container(job, phase, script, args, network):
 
 def execute(job, requirement):
     try:
+        if job["mode"] == "existing":
+            prepare_existing(job)
         event(job, "Starting real OpenHands agent", model=MODEL)
         if run_container(job, "generate", WORKER, [MODEL, requirement], "bridge") != 0:
             raise RuntimeError("OpenHands process failed; inspect output")
         event(job, "Generation process exited; validating actual files")
-        if run_container(job, "evaluate", CHECK, [], "none") != 0:
-            raise RuntimeError("Compilation or unit tests failed; inspect output")
+        for attempt in range(3):
+            if run_container(job, "evaluate", CHECK, [], "none") == 0:
+                break
+            if attempt == 2:
+                raise RuntimeError("Compilation or unit tests failed after two repair attempts")
+            event(job, "Repairing failed evaluation", attempt=attempt+1)
+            failure = job["events"][-2].get("output", "")[-6000:]
+            if run_container(job, "generate", WORKER, [MODEL, requirement + "\nFix these evaluation failures:\n" + failure], "bridge") != 0:
+                raise RuntimeError("Repair agent failed")
+        job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
             job["status"] = "passed"
@@ -90,12 +103,13 @@ def execute(job, requirement):
 
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
+    validate_target(req)
     with LOCK:
-        if any(j["status"] == "running" for j in JOBS.values()):
+        if any(j["status"] in {"running", "delivering"} for j in JOBS.values()):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "model": MODEL, "events": []}
+        job = {"id": ident, "status": "running", "model": MODEL, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
@@ -110,7 +124,7 @@ def status(ident: str):
     for p in (ROOT/ident).rglob("*"):
         if len(files) >= 40:
             break
-        if p.is_symlink() or not p.is_file() or p.suffix not in {".py", ".md", ".txt", ".json", ".toml"}:
+        if any(part.startswith(".") for part in p.relative_to(ROOT/ident).parts) or p.is_symlink() or not p.is_file() or p.suffix not in {".py", ".md", ".txt", ".json", ".toml"}:
             continue
         if not p.resolve().is_relative_to(ROOT/ident):
             continue
@@ -121,3 +135,115 @@ def status(ident: str):
             continue
     result["files"] = files
     return result
+
+
+# Internal GitHub delivery. Git metadata and credentials stay outside agent workspace.
+def validate_target(req):
+    if req.mode not in {"local", "new", "existing"}:
+        raise HTTPException(400, "Invalid mode")
+    if req.mode == "local":
+        return
+    owner = os.getenv("DISHARI_GITHUB_OWNER", "")
+    if not owner or not re.fullmatch(r"[A-Za-z0-9-]+", owner):
+        raise HTTPException(400, "Configure DISHARI_GITHUB_OWNER first")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", req.repository):
+        raise HTTPException(400, "Enter repository name only")
+    if req.repository.lower() == "arinova-ai-engineer-lab":
+        raise HTTPException(400, "Factory repository cannot be a delivery target")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,100}", req.base_branch) or ".." in req.base_branch:
+        raise HTTPException(400, "Invalid base branch")
+
+def command(args, cwd=None):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout)[-3000:])
+    return result.stdout.strip()
+
+def remote(job):
+    return os.environ["DISHARI_GITHUB_OWNER"] + "/" + job["repository"]
+
+def checkout_dir(job):
+    return ROOT / ("git-" + job["id"])
+
+def prepare_existing(job):
+    event(job, "Cloning approved internal repository")
+    dest = checkout_dir(job)
+    command(["gh", "repo", "clone", remote(job), str(dest), "--", "--branch", job["base_branch"], "--single-branch"])
+    job["base_sha"] = command(["git", "rev-parse", "HEAD"], dest)
+    for p in dest.iterdir():
+        if p.name != ".git":
+            if p.is_symlink():
+                raise RuntimeError("Symlink repositories are unsupported")
+            if p.is_dir():
+                shutil.copytree(p, ROOT/job["id"]/p.name, symlinks=True)
+            else:
+                shutil.copy2(p, ROOT/job["id"]/p.name)
+
+def source_files(root):
+    allowed = {".py", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".cfg", ".ini"}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if any(x.startswith(".") or x == "__pycache__" for x in rel.parts):
+            continue
+        if p.is_symlink():
+            raise RuntimeError("Symlink output is unsupported")
+        if p.is_file() and p.suffix.lower() in allowed:
+            if p.stat().st_size > 1_000_000:
+                raise RuntimeError("Source file exceeds demo limit")
+            yield rel, p
+
+def source_digest(root):
+    h = hashlib.sha256()
+    for rel, p in source_files(root):
+        h.update(str(rel).encode() + b"\0" + hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+class Delivery(BaseModel):
+    approve: bool = False
+
+@router.post("/jobs/{ident}/deliver")
+def deliver(ident: str, req: Delivery):
+    with LOCK:
+        job = JOBS.get(ident)
+        if not job:
+            raise HTTPException(404, "Unknown job")
+        if not req.approve or job["status"] != "passed" or job["mode"] == "local":
+            raise HTTPException(409, "Passing evaluation and explicit approval required")
+        job["status"] = "delivering"
+    try:
+        src = ROOT/ident
+        if source_digest(src) != job["digest"]:
+            raise RuntimeError("Source changed after evaluation")
+        dest = checkout_dir(job)
+        target = remote(job)
+        branch = "factory/" + ident[:12]
+        if job["mode"] == "new":
+            command(["gh", "repo", "create", target, "--private"])
+            dest.mkdir()
+            command(["git", "init", "-b", "main"], dest)
+            command(["git", "remote", "add", "origin", "https://github.com/" + target + ".git"], dest)
+            branch = "main"
+        else:
+            command(["git", "checkout", "-b", branch], dest)
+        # Copy only reviewed source types. Existing deletions are deliberately unsupported.
+        for rel, p in source_files(src):
+            out = dest/rel
+            if not out.resolve().is_relative_to(dest.resolve()):
+                raise RuntimeError("Unsafe destination")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, out)
+            command(["git", "add", "--", str(rel)], dest)
+        command(["git", "commit", "-m", "Dishari Nova approved engineering job " + ident], dest)
+        command(["git", "push", "-u", "origin", branch], dest)
+        sha = command(["git", "rev-parse", "HEAD"], dest)
+        event(job, "Git push completed", repository=target, branch=branch, commit=sha)
+        with LOCK:
+            job["status"] = "delivered"
+            job["delivery"] = {"repository": target, "branch": branch, "commit": sha,
+                               "url": "https://github.com/" + target + "/tree/" + branch}
+    except Exception as exc:
+        event(job, "Delivery failed; inspect remote and local checkout before retry", error=str(exc))
+        with LOCK:
+            job["status"] = "delivery_failed"
+        raise HTTPException(502, "Delivery failed; inspect job events") from exc
+    return snapshot(job)
