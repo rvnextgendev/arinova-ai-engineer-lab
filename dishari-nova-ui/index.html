@@ -6,10 +6,10 @@
 <div data-page="AI Assistant" hidden><section><h2>HR policy knowledge</h2><label>Document<input type="file" id="file" accept=".pdf,.xlsx,.csv,.txt"></label><button onclick="upload()">Index document</button><pre id="status">Ready</pre><label>Model provider<select id="provider"><option value="extractive">Offline evidence (no LLM)</option><option value="ollama">Ollama</option></select></label><label>Retrieval<select id="retrieval"><option value="lexical">Keyword</option><option value="local_hybrid">Local hybrid (lexical + trigram)</option></select></label><label>Question<input id="question" placeholder="How many annual leave days?"></label><button onclick="ask()">Ask</button><pre id="answer" aria-live="polite">Ready</pre></section></div>
 <div data-page="Non-AI App" hidden><section><h2>Employee Management</h2><p>Separate .NET sample. Start it before opening.</p><a class="action" href="http://localhost:5080" target="_blank" rel="noopener">Open application</a></section></div>
 <div data-page="Providers" hidden><section><h2>Provider registry</h2><button onclick="loadProviders()">Refresh model providers</button><pre id="providers">Not loaded</pre><p>Model and workflow selection are available in the respective studios. Kestra, OpenHands, Backstage, LangGraph and MCP are not integrated yet.</p></section></div>
-<div data-page="Quality & Delivery" hidden><section><h2>Quality gates</h2><p>Local scenario smoke checks are available in Engineering. Automated deployment and live CI results are not connected.</p><button onclick="show('Engineering')">Open engineering checks</button><p><a href="/docs">API documentation</a></p></section></div></main>
+<div data-page="Quality & Delivery" hidden><section><h2>Quality gates</h2><p>Local scenario smoke checks are available in Engineering. Automated deployment and live CI results are not connected.</p><button onclick="show('Engineering')">Open engineering checks</button><p><a href="/docs">API documentation</a></p></section></div><div data-page="Code Generation" hidden><section><h2>Real OpenHands generation</h2><p>Local Ollama + Docker. Use synthetic requirements only. Generated code runs in a separate container. No paid API configured.</p><label>Requirement<textarea id="cgReq" rows="5">Create a Python employee manager with add, list and delete functions, validation, unittest tests and README.</textarea></label><button id="cgStart" onclick="generateCode()">Generate and evaluate</button><pre id="cgLog" aria-live="polite">Ready</pre><label>Generated source<select id="cgFiles" onchange="showCode()"></select></label><pre id="cgSource"></pre></section></div></main>
 <script>
 const $=id=>document.getElementById(id);let pid;
-const pages=['Overview','Engineering','AI Assistant','Non-AI App','Providers','Quality & Delivery'];
+const pages=['Overview','Engineering','AI Assistant','Non-AI App','Providers','Quality & Delivery','Code Generation'];
 function show(page){document.querySelectorAll('[data-page]').forEach(x=>x.hidden=x.dataset.page!==page);$('heading').textContent=page;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.textContent===page))}
 for(const p of pages){const b=document.createElement('button');b.textContent=p;b.onclick=()=>show(p);$('nav').append(b)}
 for(const [v,n] of [['traditional','Create application'],['legacy','Modernize legacy'],['ai','Create AI application'],['upgrade','Incremental upgrade']]){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{$('sc').value=v;show('Engineering')};$('scenarios').append(b)}
@@ -22,5 +22,23 @@ function runPlan(){if(!pid){$('studio').textContent='Create a project first';ret
 function upload(){const f=$('file').files[0];if(!f){$('status').textContent='Select a document';return}const d=new FormData();d.append('file',f);return request('/api/upload',{method:'POST',body:d},$('status'))}
 function ask(){return request('/api/ask',post({question:$('question').value,provider:$('provider').value,retrieval:$('retrieval').value}),$('answer'))}
 async function loadProviders(){const j=await request('/api/providers',{},$('providers'));$('connection').textContent=j?'API connected':'API unavailable — start the Factory backend'}
+let cgFiles={};
+function showCode(){$('cgSource').textContent=cgFiles[$('cgFiles').value]||''}
+async function generateCode(){
+ const b=$('cgStart');b.disabled=true;
+ try{
+ const r=await fetch('/api/codegen/jobs',post({requirements:$('cgReq').value}));
+ const j=await r.json();if(!r.ok)throw Error(JSON.stringify(j));
+ while(true){
+ const s=await fetch('/api/codegen/jobs/'+encodeURIComponent(j.id));const v=await s.json();if(!s.ok)throw Error(JSON.stringify(v));
+ $('cgLog').textContent=JSON.stringify({status:v.status,model:v.model,events:v.events},null,2);
+ const old=$('cgFiles').value;cgFiles=v.files||{};$('cgFiles').replaceChildren();
+ for(const name of Object.keys(cgFiles)){const o=document.createElement('option');o.value=name;o.textContent=name;$('cgFiles').append(o)}
+ if(old in cgFiles)$('cgFiles').value=old;showCode();
+ if(v.status!=='running')break;
+ await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ }catch(e){$('cgLog').textContent=String(e)}finally{b.disabled=false}
+}
 show('Overview');loadProviders();history();
 </script></html>
