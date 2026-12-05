@@ -8,15 +8,28 @@ for p in root.rglob('*'):
     if p.is_file() and not p.is_symlink() and p.suffix in {'.py','.md'} and p.resolve().is_relative_to(root) and not any(x.startswith('.') for x in p.relative_to(root).parts):
         if p.stat().st_size <= 12000 and len(existing) < 12:
             existing[str(p.relative_to(root))] = p.read_text(errors='replace')
-body = {'model':sys.argv[1], 'stream':False, 'format':'json',
+schema = {'type':'object','required':['files'],'additionalProperties':False,'properties':{'files':{'type':'array','minItems':1,'maxItems':30,'items':{'type':'object','required':['path','content'],'additionalProperties':False,'properties':{'path':{'type':'string'},'content':{'type':'string'}}}}}}
+body = {'model':sys.argv[1], 'stream':False, 'format':schema,
         'messages':[{'role':'system','content':'Generate Python standard library source, unittest tests and README. Return JSON object with files array of objects containing path and content. Preserve unrelated files. Do not include secrets.'},
                     {'role':'user','content':prompt+'\nCurrent files: '+json.dumps(existing)}],
         'options':{'temperature':0,'num_ctx':4096,'num_predict':2048}}
 req = urllib.request.Request('http://host.docker.internal:11434/api/chat', data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})
 print('Requesting direct Ollama generation', flush=True)
-with urllib.request.urlopen(req, timeout=240) as response:
-    result=json.loads(response.read(2000000))
-files=json.loads(result['message']['content'])['files']
+for attempt in range(2):
+    req = urllib.request.Request('http://host.docker.internal:11434/api/chat', data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req, timeout=240) as response:
+        result=json.loads(response.read(2000000))
+    try:
+        parsed=json.loads(result['message']['content'])
+        files=parsed.get('files') if isinstance(parsed,dict) else None
+        if not isinstance(files,list) or not 1 <= len(files) <= 30 or not all(isinstance(f,dict) and isinstance(f.get('path'),str) and isinstance(f.get('content'),str) for f in files):
+            raise ValueError('Expected files array with path and content')
+        break
+    except (ValueError, KeyError, TypeError) as exc:
+        print('Invalid structured response, attempt '+str(attempt+1)+': '+str(exc),flush=True)
+        if attempt == 1:
+            raise RuntimeError('Ollama did not return the required source file schema') from exc
+        body['messages'].append({'role':'user','content':'Return only the required JSON object with files array. Every item must have path and content strings. Include source, tests and README.'})
 if not isinstance(files,list) or not 1 <= len(files) <= 30:
     raise ValueError('Invalid file count')
 pending={}
