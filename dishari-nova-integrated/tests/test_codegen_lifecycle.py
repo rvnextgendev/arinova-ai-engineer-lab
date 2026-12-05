@@ -83,3 +83,12 @@ def test_existing_real_git(env, tmp_path, monkeypatch):
 def test_worker_scripts_compile():
     compile(c.WORKER,"worker","exec")
     compile(c.CHECK,"check","exec")
+
+
+def test_local_worker_disables_reasoning():
+    import ast
+    tree = ast.parse(c.WORKER)
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "LLM")
+    options = {k.arg: k.value for k in call.keywords}
+    assert ast.literal_eval(options["reasoning_effort"]) == "none"
+    assert ast.literal_eval(options["enable_encrypted_reasoning"]) is False
