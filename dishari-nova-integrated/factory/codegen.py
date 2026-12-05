@@ -111,7 +111,7 @@ def run_container(job, phase, script, args, network):
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
-           "-w", "/workspace", "--entrypoint", "python", (os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if phase == "generate" and job.get("engine") == "aider" else IMAGE), "-u", "-", *args]
+           "-w", "/workspace", "--entrypoint", "python", (os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if phase == "generate" and job.get("active_engine", job.get("engine")) == "aider" else IMAGE), "-u", "-", *args]
     started = time.monotonic()
     with LOCK:
         job.update(stage=phase, live_log="", container=name)
@@ -149,7 +149,7 @@ def run_container(job, phase, script, args, network):
     return code
 
 def generate(job, requirement):
-    engine = job.get("engine", "openhands")
+    engine = job.get("active_engine", job.get("engine", "openhands"))
     script = {"direct": DIRECT, "aider": AIDER, "openhands": WORKER}[engine]
     event(job, "Starting generation engine", engine=engine, model=job["model"])
     if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
@@ -177,13 +177,28 @@ def execute(job, requirement):
                     if run_container(job, "syntax-repair", SYNTAX_REPAIR, [], "none") == 0:
                         return {}
                 prompt += "\nRepair only the affected files. Preserve existing tests and unrelated code. Do not regenerate the entire project."
+            if state["feedback"] and job.get("engine") == "direct":
+                previous = job.get("active_engine", "direct")
+                candidates = ["aider", "openhands"] if previous == "direct" else ["openhands"] if previous == "aider" else []
+                for candidate in candidates:
+                    image = os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if candidate == "aider" else IMAGE
+                    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True, timeout=20)
+                    if probe.returncode:
+                        event(job, "Fallback engine unavailable", engine=candidate, image=image)
+                        continue
+                    with LOCK:
+                        job["active_engine"] = candidate
+                    event(job, "Switching repair engine", previous=previous, engine=candidate, attempt=state["attempt"])
+                    break
+                else:
+                    event(job, "No further fallback engine available", engine=previous)
             generate(job, prompt)
             return {}
 
         def evaluation(state: State):
             passed = run_container(job, "evaluate", CHECK, [], "none") == 0
-            if not passed and state["attempt"] >= 2:
-                raise RuntimeError("Compilation or unit tests failed after two repair attempts")
+            if not passed and state["attempt"] >= (3 if job.get("engine") == "direct" else 2):
+                raise RuntimeError("Compilation or unit tests failed after bounded repair attempts")
             if not passed:
                 event(job, "Repairing failed evaluation", attempt=state["attempt"]+1)
             feedback = next((e.get("output", "") for e in reversed(job["events"]) if e.get("message") == "evaluate output"), "")[-6000:]
