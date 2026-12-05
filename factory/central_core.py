@@ -1,6 +1,8 @@
 """Versioned capability inventory. Status describes source availability, not certification."""
 VERSION="0.1.0"
 CATALOG={
+"memory_engineering":("Project memory",(),"adapter","engineering_memory.py"),
+"context_engineering":("Context engineering",("memory_engineering",),"adapter","engineering_memory.py"),
 "local_model":("Local Ollama",(),"adapter","runtime_template.py"),
 "rag":("PDF hybrid retrieval",("local_model",),"adapter","policy_hybrid.py"),
 "langgraph":("LangGraph agent",("rag",),"adapter","policy_agents.py"),

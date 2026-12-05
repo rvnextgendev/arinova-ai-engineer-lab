@@ -343,6 +343,30 @@ def reference_action(q:ReferenceRequest):
         require(q.id,("approver",) if q.action=="approve" else ("developer","viewer","quality","approver","release") if q.action=="view" else ("developer",))
         return run(reg,q.id,q.action,q.value,q.quantity)
     except ValueError as e:raise HTTPException(400,str(e))
+
+class MemoryRequest(BaseModel):
+    id:str
+    action:str
+    kind:str="project"
+    content:str=""
+    key:str=""
+    budget:int=4000
+@app.post("/factory/memory")
+def memory_action(q:MemoryRequest):
+    from central_projects import registry
+    import engineering_memory as m
+    roles={"list":("developer","quality","approver","viewer","release"),"context":("developer","quality","approver","viewer","release"),"write":("developer",),"approve":("approver",),"delete":("approver",)}
+    if q.action not in roles:raise HTTPException(400,"Unknown memory action")
+    require(q.id,roles[q.action])
+    reg=registry()
+    try:
+        reg.get(q.id)
+        if q.action=="context":return m.build(reg,q.id,q.content,q.budget)
+        if q.action=="write":m.write(reg,q.id,q.kind,q.content,actor()["sub"])
+        if q.action in ("approve","delete"):m.change(reg,q.id,q.key,q.action)
+        return m.list_memory(reg,q.id)
+    except ValueError as e:raise HTTPException(400,str(e))
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8790)
