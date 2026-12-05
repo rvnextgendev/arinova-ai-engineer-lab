@@ -1,6 +1,7 @@
 """Local-only real OpenHands generation. Never mount the source repository or credentials."""
 import os, json, subprocess, threading, time, uuid, tempfile, re, shutil, hashlib
 from pathlib import Path
+from .engines import DIRECT, AIDER
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -42,6 +43,7 @@ raise SystemExit(0 if result.wasSuccessful() else 1)
 class Requirement(BaseModel):
     requirements: str = Field(min_length=5, max_length=4000)
     model: str | None = None
+    engine: str = 'auto'
     mode: str = 'local'
     repository: str = ''
     base_branch: str = 'main'
@@ -49,6 +51,19 @@ class Requirement(BaseModel):
 @router.get("/models")
 def models():
     return {"default": MODEL, "models": sorted({MODEL, "llama3.2:3b", "qwen2.5-coder:7b"})}
+
+@router.get("/engines")
+def engines():
+    return {"engines": ["auto", "direct", "openhands", "aider"], "aider_image": os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker")}
+
+def select_engine(engine, mode):
+    if engine not in engines()["engines"]:
+        raise HTTPException(400, "Unsupported engine")
+    if engine == "auto":
+        return "openhands" if mode == "existing" else "direct"
+    if engine == "direct" and mode == "existing":
+        raise HTTPException(400, "Direct engine is limited to new/local projects")
+    return engine
 
 def snapshot(job):
     with LOCK:
@@ -63,7 +78,7 @@ def run_container(job, phase, script, args, network):
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
-           "-w", "/workspace", "--entrypoint", "python", IMAGE, "-u", "-", *args]
+           "-w", "/workspace", "--entrypoint", "python", (os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if phase == "generate" and job.get("engine") == "aider" else IMAGE), "-u", "-", *args]
     started = time.monotonic()
     with LOCK:
         job.update(stage=phase, live_log="", container=name)
@@ -100,13 +115,18 @@ def run_container(job, phase, script, args, network):
             event(job, phase + " output", output=tail, seconds=round(time.monotonic()-started, 2))
     return code
 
+def generate(job, requirement):
+    engine = job.get("engine", "openhands")
+    script = {"direct": DIRECT, "aider": AIDER, "openhands": WORKER}[engine]
+    event(job, "Starting generation engine", engine=engine, model=job["model"])
+    if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
+        raise RuntimeError(engine + " generation failed; inspect output")
+
 def execute(job, requirement):
     try:
         if job["mode"] == "existing":
             prepare_existing(job)
-        event(job, "Starting real OpenHands agent", model=job["model"])
-        if run_container(job, "generate", WORKER, [job["model"], requirement], "bridge") != 0:
-            raise RuntimeError("OpenHands process failed; inspect output")
+        generate(job, requirement)
         event(job, "Generation process exited; validating actual files")
         for attempt in range(3):
             if run_container(job, "evaluate", CHECK, [], "none") == 0:
@@ -115,8 +135,7 @@ def execute(job, requirement):
                 raise RuntimeError("Compilation or unit tests failed after two repair attempts")
             event(job, "Repairing failed evaluation", attempt=attempt+1)
             failure = job["events"][-2].get("output", "")[-6000:]
-            if run_container(job, "generate", WORKER, [job["model"], requirement + "\nFix these evaluation failures:\n" + failure], "bridge") != 0:
-                raise RuntimeError("Repair agent failed")
+            generate(job, requirement + "\nFix these evaluation failures:\n" + failure)
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
@@ -129,6 +148,7 @@ def execute(job, requirement):
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
     validate_target(req)
+    engine = select_engine(req.engine, req.mode)
     selected = req.model or MODEL
     if selected not in models()["models"]:
         raise HTTPException(400, "Unsupported local model")
@@ -137,7 +157,7 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
