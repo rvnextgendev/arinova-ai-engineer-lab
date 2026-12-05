@@ -52,7 +52,7 @@ def models():
 
 def snapshot(job):
     with LOCK:
-        return {**job, "events": list(job["events"])}
+        return {**job, "events": list(job["events"]), "elapsed_seconds": round(max(0, (job.get("finished_at") or time.time()) - job.get("started_at", time.time())), 1)}
 
 def event(job, message, **extra):
     with LOCK:
@@ -63,13 +63,30 @@ def run_container(job, phase, script, args, network):
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
-           "-w", "/workspace", "--entrypoint", "python", IMAGE, "-", *args]
+           "-w", "/workspace", "--entrypoint", "python", IMAGE, "-u", "-", *args]
     started = time.monotonic()
+    with LOCK:
+        job.update(stage=phase, live_log="", container=name)
     # Use a temporary log file rather than a pipe to avoid deadlocks.
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryDirectory() as logdir, open(Path(logdir)/"worker.log", "w+b") as output:
         try:
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as proc:
-                proc.communicate(script.encode(), timeout=900 if phase == "generate" else 90)
+                proc.stdin.write(script.encode())
+                proc.stdin.close()
+                deadline = started + (900 if phase == "generate" else 90)
+                while proc.poll() is None:
+                    with open(output.name, "rb") as reader:
+                        reader.seek(0, 2)
+                        reader.seek(max(0, reader.tell()-24000))
+                        tail = reader.read().decode(errors="replace")
+                    with LOCK:
+                        job["live_log"] = tail
+                    if time.monotonic() >= deadline:
+                        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=20)
+                        proc.kill()
+                        proc.wait(timeout=10)
+                        raise RuntimeError(phase + " timed out")
+                    time.sleep(0.5)
                 code = proc.returncode
         except subprocess.TimeoutExpired:
             subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=20)
@@ -77,7 +94,10 @@ def run_container(job, phase, script, args, network):
         finally:
             output.seek(0, 2)
             output.seek(max(0, output.tell()-24000))
-            event(job, phase + " output", output=output.read().decode(errors="replace"), seconds=round(time.monotonic()-started, 2))
+            tail = output.read().decode(errors="replace")
+            with LOCK:
+                job.update(live_log=tail, container=None)
+            event(job, phase + " output", output=tail, seconds=round(time.monotonic()-started, 2))
     return code
 
 def execute(job, requirement):
@@ -100,11 +120,11 @@ def execute(job, requirement):
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
-            job["status"] = "passed"
+            job.update(status="passed", stage="passed", finished_at=time.time())
     except Exception as exc:
         event(job, "Failed", error=str(exc))
         with LOCK:
-            job["status"] = "failed"
+            job.update(status="failed", stage="failed", finished_at=time.time())
 
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
@@ -117,7 +137,7 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "model": selected, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
@@ -142,6 +162,7 @@ def status(ident: str):
         except OSError:
             continue
     result["files"] = files
+    result["file_count"] = len(files)
     return result
 
 
