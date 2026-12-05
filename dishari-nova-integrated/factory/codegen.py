@@ -126,16 +126,37 @@ def execute(job, requirement):
     try:
         if job["mode"] == "existing":
             prepare_existing(job)
-        generate(job, requirement)
-        event(job, "Generation process exited; validating actual files")
-        for attempt in range(3):
-            if run_container(job, "evaluate", CHECK, [], "none") == 0:
-                break
-            if attempt == 2:
+        from langgraph.graph import StateGraph, START, END
+        from typing import TypedDict
+
+        class State(TypedDict):
+            attempt: int
+            feedback: str
+            passed: bool
+
+        def generation(state: State):
+            prompt = requirement
+            if state["feedback"]:
+                prompt += "\nFix these evaluation failures:\n" + state["feedback"]
+            generate(job, prompt)
+            return {}
+
+        def evaluation(state: State):
+            passed = run_container(job, "evaluate", CHECK, [], "none") == 0
+            if not passed and state["attempt"] >= 2:
                 raise RuntimeError("Compilation or unit tests failed after two repair attempts")
-            event(job, "Repairing failed evaluation", attempt=attempt+1)
-            failure = job["events"][-2].get("output", "")[-6000:]
-            generate(job, requirement + "\nFix these evaluation failures:\n" + failure)
+            if not passed:
+                event(job, "Repairing failed evaluation", attempt=state["attempt"]+1)
+            feedback = next((e.get("output", "") for e in reversed(job["events"]) if e.get("message") == "evaluate output"), "")[-6000:]
+            return {"passed": passed, "attempt": state["attempt"]+1, "feedback": feedback}
+
+        graph = StateGraph(State)
+        graph.add_node("generate", generation)
+        graph.add_node("evaluate", evaluation)
+        graph.add_edge(START, "generate")
+        graph.add_edge("generate", "evaluate")
+        graph.add_conditional_edges("evaluate", lambda state: END if state["passed"] else "generate", {END: END, "generate": "generate"})
+        graph.compile().invoke({"attempt": 0, "feedback": "", "passed": False})
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
