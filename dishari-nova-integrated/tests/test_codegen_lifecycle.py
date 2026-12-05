@@ -107,3 +107,39 @@ def test_explicit_model_selection(env, monkeypatch):
 
 def test_unknown_model_rejected(env):
     assert env.post("/api/codegen/jobs", json={"requirements":"make app", "model":"unknown"}).status_code == 400
+
+
+def test_live_monitor_status(env):
+    import time
+    j = job()
+    j.update(stage="generate", started_at=time.time()-5, live_log="agent output")
+    (c.ROOT/j["id"]/"app.py").write_text("x=1")
+    data = env.get("/api/codegen/jobs/abc123").json()
+    assert data["stage"] == "generate"
+    assert data["live_log"] == "agent output"
+    assert data["elapsed_seconds"] >= 5
+    assert data["file_count"] == 1
+
+
+def test_worker_live_output(env, monkeypatch):
+    import sys
+    import threading
+    import time
+    j = job()
+    original = subprocess.Popen
+    def local_process(cmd, **kwargs):
+        return original([sys.executable, "-u", "-c", "import sys,time; sys.stdin.read(); print('live marker', flush=True); time.sleep(2)"], **kwargs)
+    monkeypatch.setattr(c.subprocess, "Popen", local_process)
+    result = []
+    t = threading.Thread(target=lambda: result.append(c.run_container(j,"generate","pass",[],"bridge")))
+    t.start()
+    try:
+        deadline = time.monotonic()+5
+        while "live marker" not in j.get("live_log","") and time.monotonic()<deadline:
+            time.sleep(.05)
+        assert "live marker" in j["live_log"]
+        assert t.is_alive()
+    finally:
+        t.join(10)
+    assert result == [0]
+    assert j["container"] is None
