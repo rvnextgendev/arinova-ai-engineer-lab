@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/api/codegen")
 ROOT = Path(os.getenv("DISHARI_CODEGEN_DIR", str(Path(tempfile.gettempdir()) / "dishari-codegen"))).resolve()
 IMAGE = os.getenv("DISHARI_OPENHANDS_IMAGE", "arinova-openhands-worker")
-MODEL = os.getenv("DISHARI_CODEGEN_MODEL", "qwen2.5-coder:7b")
+MODEL = os.getenv("DISHARI_CODEGEN_MODEL", "llama3.2:3b")
 LOCK = threading.Lock()
 JOBS = {}
 WORKER = """
@@ -41,9 +41,14 @@ raise SystemExit(0 if result.wasSuccessful() else 1)
 """
 class Requirement(BaseModel):
     requirements: str = Field(min_length=5, max_length=4000)
+    model: str | None = None
     mode: str = 'local'
     repository: str = ''
     base_branch: str = 'main'
+
+@router.get("/models")
+def models():
+    return {"default": MODEL, "models": sorted({MODEL, "llama3.2:3b", "qwen2.5-coder:7b"})}
 
 def snapshot(job):
     with LOCK:
@@ -79,8 +84,8 @@ def execute(job, requirement):
     try:
         if job["mode"] == "existing":
             prepare_existing(job)
-        event(job, "Starting real OpenHands agent", model=MODEL)
-        if run_container(job, "generate", WORKER, [MODEL, requirement], "bridge") != 0:
+        event(job, "Starting real OpenHands agent", model=job["model"])
+        if run_container(job, "generate", WORKER, [job["model"], requirement], "bridge") != 0:
             raise RuntimeError("OpenHands process failed; inspect output")
         event(job, "Generation process exited; validating actual files")
         for attempt in range(3):
@@ -90,7 +95,7 @@ def execute(job, requirement):
                 raise RuntimeError("Compilation or unit tests failed after two repair attempts")
             event(job, "Repairing failed evaluation", attempt=attempt+1)
             failure = job["events"][-2].get("output", "")[-6000:]
-            if run_container(job, "generate", WORKER, [MODEL, requirement + "\nFix these evaluation failures:\n" + failure], "bridge") != 0:
+            if run_container(job, "generate", WORKER, [job["model"], requirement + "\nFix these evaluation failures:\n" + failure], "bridge") != 0:
                 raise RuntimeError("Repair agent failed")
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
@@ -104,12 +109,15 @@ def execute(job, requirement):
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
     validate_target(req)
+    selected = req.model or MODEL
+    if selected not in models()["models"]:
+        raise HTTPException(400, "Unsupported local model")
     with LOCK:
         if any(j["status"] in {"running", "delivering"} for j in JOBS.values()):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "model": MODEL, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
+        job = {"id": ident, "status": "running", "model": selected, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
