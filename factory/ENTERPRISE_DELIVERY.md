@@ -1,0 +1,3 @@
+# Enterprise delivery foundation
+
+Use Repository Engineering in the existing Factory. Administrators bind a project to an immutable tenant and mode, then configure a working branch and repository path. Existing project membership remains the authorization boundary; this is not full tenant isolation. Provider selection is metadata only. Preview uses approved project memory. No credentials, clone, push, PR or remote delivery are implemented. Existing local artifact delivery is unchanged. Run `python -m unittest test_delivery_targets -v` from factory. Next: tenant identity/RLS, isolated workers, scoped credentials, exact-diff approval, provider adapters and integration tests.

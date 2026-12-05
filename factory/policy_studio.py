@@ -367,6 +367,30 @@ def memory_action(q:MemoryRequest):
         return m.list_memory(reg,q.id)
     except ValueError as e:raise HTTPException(400,str(e))
 
+class TargetRequest(BaseModel):
+    id:str
+    action:str
+    tenant:str=""
+    mode:str="customer"
+    provider:str="github"
+    repository:str=""
+    branch:str=""
+    policy:str="pull-request"
+    question:str=""
+@app.post("/factory/delivery-target")
+def delivery_target(q:TargetRequest):
+    from central_projects import registry
+    import delivery_targets as d
+    if q.action not in ("read","save","preview"):raise HTTPException(400,"Unknown action")
+    require(q.id,("admin",) if q.action=="save" else ("developer","quality","approver","release","viewer"))
+    reg=registry()
+    try:
+        reg.get(q.id)
+        if q.action=="save":return d.save(reg,q.id,q.tenant,q.mode,q.provider,q.repository,q.branch,q.policy)
+        if q.action=="preview":return d.preview(reg,q.id,q.question)
+        return d.read(reg,q.id)
+    except ValueError as e:raise HTTPException(400,str(e))
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8790)
