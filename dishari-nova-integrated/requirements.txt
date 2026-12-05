@@ -5,3 +5,4 @@ openpyxl
 pypdf
 pytest
 httpx
+langgraph>=1,<2
