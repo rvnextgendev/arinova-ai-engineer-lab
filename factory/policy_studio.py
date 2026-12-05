@@ -391,6 +391,20 @@ def delivery_target(q:TargetRequest):
         return d.read(reg,q.id)
     except ValueError as e:raise HTTPException(400,str(e))
 
+# Presentation exposes only explicitly allowlisted Factory source to administrators.
+@app.get("/factory/command-center",response_class=HTMLResponse)
+def command_center():
+    require()
+    return Path(__file__).with_name("command_center.html").read_text(encoding="utf-8")
+
+@app.get("/factory/command-center/source")
+def command_center_source(name:str):
+    require()
+    names={"memory":"engineering_memory.py","delivery":"delivery_targets.py","registry":"central_projects.py","auth":"enterprise_auth.py","core":"central_core.py"}
+    if name not in names:raise HTTPException(404,"Unknown source module")
+    path=Path(__file__).with_name(names[name])
+    return {"name":path.name,"source":path.read_text(encoding="utf-8")}
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8790)
