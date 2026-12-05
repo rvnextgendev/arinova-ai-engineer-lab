@@ -40,6 +40,39 @@ if suite.countTestCases() == 0:
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 raise SystemExit(0 if result.wasSuccessful() else 1)
 """
+SYNTAX_REPAIR = r"""
+import pathlib, ast, tokenize, io
+root = pathlib.Path('/workspace')
+fixed = 0
+for p in root.rglob('*.py'):
+    if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()):
+        continue
+    raw = p.read_bytes()
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+    source = raw.decode(encoding)
+    try:
+        ast.parse(source)
+    except SyntaxError as exc:
+        if exc.msg != "'(' was never closed" or not exc.lineno:
+            continue
+        lines = source.splitlines(keepends=True)
+        i = exc.lineno - 1
+        line = lines[i]
+        # Only repair a single-line assertion with a missing final parenthesis.
+        if not line.lstrip().startswith('self.assert') or '#' in line:
+            continue
+        stripped = line.rstrip('\r\n')
+        lines[i] = stripped + ')' + line[len(stripped):]
+        candidate = ''.join(lines)
+        try:
+            ast.parse(candidate)
+        except SyntaxError:
+            continue
+        p.write_bytes(candidate.encode(encoding))
+        fixed += 1
+        print('Syntax repair: '+str(p.relative_to(root))+':'+str(i+1), flush=True)
+raise SystemExit(0 if fixed else 1)
+"""
 class Requirement(BaseModel):
     requirements: str = Field(min_length=5, max_length=4000)
     model: str | None = None
@@ -138,6 +171,12 @@ def execute(job, requirement):
             prompt = requirement
             if state["feedback"]:
                 prompt += "\nFix these evaluation failures:\n" + state["feedback"]
+            if state["feedback"] and job.get("engine") == "direct":
+                if "was never closed" in state["feedback"]:
+                    event(job, "Trying deterministic syntax repair")
+                    if run_container(job, "syntax-repair", SYNTAX_REPAIR, [], "none") == 0:
+                        return {}
+                prompt += "\nRepair only the affected files. Preserve existing tests and unrelated code. Do not regenerate the entire project."
             generate(job, prompt)
             return {}
 
@@ -148,6 +187,8 @@ def execute(job, requirement):
             if not passed:
                 event(job, "Repairing failed evaluation", attempt=state["attempt"]+1)
             feedback = next((e.get("output", "") for e in reversed(job["events"]) if e.get("message") == "evaluate output"), "")[-6000:]
+            if not passed and state["feedback"] and feedback == state["feedback"]:
+                event(job, "Repeated evaluation error detected")
             return {"passed": passed, "attempt": state["attempt"]+1, "feedback": feedback}
 
         graph = StateGraph(State)
