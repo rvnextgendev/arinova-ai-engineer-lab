@@ -98,3 +98,10 @@ app.include_router(agents_router)
 
 from factory.orchestration import router as orchestration_router
 app.include_router(orchestration_router)
+
+from factory.enterprise import router as enterprise_router
+app.include_router(enterprise_router)
+
+@app.get('/presentation/enterprise', response_class=HTMLResponse, include_in_schema=False)
+def enterprise_presentation():
+    return (ROOT.parent/'docs'/'Enterprise_Integration_Studio.html').read_text(encoding='utf-8')
