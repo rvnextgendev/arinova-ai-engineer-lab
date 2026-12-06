@@ -44,6 +44,7 @@ async def upload(file:UploadFile=File(...)):
     try: rows=parse(name,data)
     except Exception as e: raise HTTPException(400,'Cannot parse file') from e
     chunks=[(name,loc,t[j:j+1500]) for loc,t in rows for j in range(0,len(t),1200) if t.strip()]
+    if not chunks: raise HTTPException(422,'No extractable text found; use a text-based PDF, TXT, CSV or XLSX')
     with db() as c:
         c.execute('DELETE FROM chunks WHERE source=?',(name,)); c.executemany('INSERT INTO chunks VALUES (?,?,?)',chunks)
     return {'source':name,'chunks':len(chunks)}
@@ -53,9 +54,11 @@ class Question(BaseModel):
     retrieval:str='lexical'
 @app.post('/api/ask')
 def ask(q:Question):
+    if not q.question.strip(): raise HTTPException(400,'Enter a question')
     if q.provider not in MODELS: raise HTTPException(400,'Unknown provider')
     terms=set(re.findall(r'\w+',q.question.lower()))-{'what','is','the','a','of','how','to','are','in'}
     with db() as c: rows=c.execute('SELECT source,location,content FROM chunks').fetchall()
+    if not rows: return {'answer':'No documents indexed. Upload and index a document first.','sources':[]}
     scored=[(len(terms & set(re.findall(r'\w+',r[2].lower()))),r) for r in rows]
     best=[r for score,r in sorted(scored,reverse=True)[:4] if score]
     if q.retrieval=='local_hybrid':
