@@ -74,3 +74,10 @@ app.include_router(engine_router)
 
 from factory.codegen import router as codegen_router
 app.include_router(codegen_router)
+
+from factory.enterprise import router as enterprise_router
+app.include_router(enterprise_router)
+
+@app.get('/presentation/enterprise', response_class=HTMLResponse)
+def enterprise_presentation():
+    return (ROOT.parent / 'docs' / 'Enterprise_Integration_Studio.html').read_text(encoding='utf-8')
