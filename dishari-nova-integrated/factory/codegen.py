@@ -100,7 +100,7 @@ def select_engine(engine, mode):
 
 def snapshot(job):
     with LOCK:
-        return {**job, "events": list(job["events"]), "elapsed_seconds": round(max(0, (job.get("finished_at") or time.time()) - job.get("started_at", time.time())), 1)}
+        return {**job, "workspace_path": str(ROOT / job["id"]), "events": list(job["events"]), "elapsed_seconds": round(max(0, (job.get("finished_at") or time.time()) - job.get("started_at", time.time())), 1)}
 
 def event(job, message, **extra):
     with LOCK:
