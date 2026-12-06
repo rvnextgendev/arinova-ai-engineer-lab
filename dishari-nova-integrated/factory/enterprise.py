@@ -1,7 +1,9 @@
 """Local, read-only enterprise capability planning. Not an authorization boundary."""
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from factory.app import MODELS
+def model_names():
+    from factory.app import MODELS
+    return sorted(MODELS)
 
 router = APIRouter(prefix="/api/enterprise")
 CATALOG = {
@@ -24,7 +26,7 @@ def resolve_plan(request: Plan):
     if request.tenant not in PROFILES or request.application_type not in {"ai", "traditional"}:
         raise ValueError("Unknown demo profile or application type")
     selected = {**PROFILES[request.tenant], **request.overrides}
-    catalog = {**CATALOG, "factory_llm": {n: "registered" for n in sorted(MODELS)}}
+    catalog = {**CATALOG, "factory_llm": {n: "registered" for n in model_names()}}
     if request.application_type == "traditional":
         selected["application_rag"] = "disabled"
     for key, value in selected.items():
@@ -38,7 +40,7 @@ def resolve_plan(request: Plan):
 
 @router.get("/catalog")
 def catalog():
-    return {"capabilities": CATALOG, "profiles": PROFILES, "factory_llm": sorted(MODELS)}
+    return {"capabilities": CATALOG, "profiles": PROFILES, "factory_llm": model_names()}
 
 @router.post("/resolve")
 def resolve(request: Plan):
