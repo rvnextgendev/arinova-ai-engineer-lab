@@ -84,3 +84,6 @@ app.include_router(enterprise_router)
 @app.get('/presentation/enterprise', response_class=HTMLResponse)
 def enterprise_presentation():
     return (ROOT.parent / 'docs' / 'Enterprise_Integration_Studio.html').read_text(encoding='utf-8')
+
+from factory.advanced_rag import router as advanced_rag_router
+app.include_router(advanced_rag_router)
