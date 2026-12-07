@@ -1,5 +1,11 @@
+param([ValidateRange(1,65535)][int]$Port = 8795, [switch]$SkipConfiguration)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+if (!$SkipConfiguration) {
+    & (Join-Path $PSScriptRoot 'configure.ps1') -ConfigureOnly
+    & (Join-Path $PSScriptRoot 'start.ps1') -Port $Port
+    return
+}
 if (!(Test-Path .venv\Scripts\python.exe)) {
     py -3.11 -m venv .venv
     if ($LASTEXITCODE -ne 0) { throw 'venv failed' }
@@ -15,4 +21,4 @@ if (Get-Command dotnet -ErrorAction SilentlyContinue) {
         Write-Host 'Employee sample starting at http://localhost:5080 (check its console for build errors).'
     } else { Write-Warning 'Port 5080 already occupied; verify the existing service is Employee Management.' }
 } else { Write-Warning 'Install .NET SDK and ASP.NET Core runtime to run the Non-AI sample.' }
-& .\.venv\Scripts\python.exe -m uvicorn factory.app:app --host 127.0.0.1 --port 8795
+& .\.venv\Scripts\python.exe -m uvicorn factory.app:app --host 127.0.0.1 --port $Port
