@@ -80,6 +80,7 @@ class Requirement(BaseModel):
     mode: str = 'local'
     repository: str = ''
     base_branch: str = 'main'
+    normalize_rtf: bool = False
 
 @router.get("/models")
 def models():
@@ -157,6 +158,19 @@ def generate(job, requirement):
 
 def execute(job, requirement):
     try:
+        if job.get("normalize_rtf"):
+            from factory.rtf import normalize, generation_prompt
+            event(job, "Normalizing requirement with Ollama")
+            spec = normalize(requirement, job["model"])
+            with LOCK:
+                job["rtf"] = spec.model_dump()
+            if spec.clarifications:
+                event(job, "Requirement clarification required")
+                with LOCK:
+                    job.update(status="clarification_required", stage="clarification_required", finished_at=time.time())
+                return
+            requirement = generation_prompt(requirement, spec)
+            event(job, "RTF schema validated")
         if job["mode"] == "existing":
             prepare_existing(job)
         from langgraph.graph import StateGraph, START, END
@@ -258,7 +272,7 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch}
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
