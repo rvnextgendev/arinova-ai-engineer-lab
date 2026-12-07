@@ -87,3 +87,6 @@ def enterprise_presentation():
 
 from factory.advanced_rag import router as advanced_rag_router
 app.include_router(advanced_rag_router)
+
+from factory.skills import router as skills_router
+app.include_router(skills_router)
