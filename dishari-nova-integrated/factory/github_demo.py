@@ -13,6 +13,11 @@ class Setup(BaseModel):
     inbox: str = "engineering-inbox"
     target: str = "calculator-demo"
     branch: str = "main"
+    engine: str = "auto"
+    model: str = ""
+    fallback: bool = True
+    timeout_seconds: int = Field(default=600,ge=60,le=900)
+    max_engine_attempts: int = Field(default=4,ge=1,le=8)
 
 class Ticket(BaseModel):
     title: str = Field(min_length=5,max_length=150)
@@ -48,6 +53,10 @@ def setup(data: Setup, request: Request):
     if data.inbox.lower()==data.target.lower():
         raise HTTPException(400,"Inbox and target must differ")
     codegen.validate_target(codegen.Requirement(requirements="Demo setup",mode="existing",repository=data.target,base_branch=data.branch))
+    for mode in ("new","existing"):
+        codegen.select_engine(data.engine,mode)
+    if data.model and data.model not in codegen.models()["models"]:
+        raise HTTPException(400,"Unsupported model")
     with lock:
         if ga.worker and ga.worker.is_alive():
             raise HTTPException(409,"Worker already configured; restart to change settings")
@@ -60,7 +69,7 @@ def setup(data: Setup, request: Request):
         for label in ("dishari-ready","dishari-target:new","dishari-target:existing"):
             call(["label","create",label,"--repo",full,"--force","--color","1D76DB"])
         os.environ["DISHARI_ISSUE_REPO"]=data.inbox
-        os.environ["DISHARI_ISSUE_TARGETS"]=json.dumps({m:{"mode":m,"repository":data.target,"base_branch":data.branch,"stack":"python"} for m in ("new","existing")})
+        os.environ["DISHARI_ISSUE_TARGETS"]=json.dumps({m:{"mode":m,"repository":data.target,"base_branch":data.branch,"stack":"python","engine":data.engine,"model":data.model or None,"fallback":data.fallback,"timeout_seconds":data.timeout_seconds,"max_engine_attempts":data.max_engine_attempts} for m in ("new","existing")})
         os.environ["DISHARI_GITHUB_AUTO"]="1"
         ga.startup()
     return {"inbox":full,"target":owner+"/"+data.target,"enabled":True}
@@ -74,3 +83,28 @@ def ticket(data: Ticket, request: Request):
         raise HTTPException(409,"Set up demo first")
     owner,source,targets=ga.config()
     return {"url":call(["issue","create","--repo",owner+"/"+source,"--title",data.title,"--body",data.body,"--label",ga.LABEL,"--label","dishari-target:"+data.mode])}
+
+@router.get("/api/demo/health")
+def health(request: Request):
+    local(request)
+    import subprocess
+    from factory import engine_policy
+    def probe(args):
+        try:
+            return subprocess.run(args,capture_output=True,timeout=5).returncode == 0
+        except (OSError,subprocess.TimeoutExpired):
+            return False
+    return {"api":"ready","docker":probe(["docker","info"]),
+            "engines":{e:probe(["docker","image","inspect",engine_policy.image(e,codegen.IMAGE)]) for e in engine_policy.ENGINES},
+            "listener":bool(ga.worker and ga.worker.is_alive()),
+            "active_jobs":sum(j["status"] in {"running","delivering"} for j in list(codegen.JOBS.values()))}
+
+@router.post("/api/demo/cancel/{ident}")
+def cancel(ident: str, request: Request):
+    local(request)
+    with codegen.LOCK:
+        job=codegen.JOBS.get(ident)
+        if not job or job["status"]!="running":
+            raise HTTPException(409,"No running job")
+        job["cancel_requested"]=True
+    return {"status":"cancellation_requested"}

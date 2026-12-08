@@ -1,0 +1,3 @@
+# V0.4.1 engine pilot
+Build optional OpenCode worker: docker build -t arinova-opencode-worker -f Dockerfile.opencode .
+Open /demo/github and check service health. Configure engine, model, timeout, attempt budget and fallback before starting listener. Auto selects Aider for existing projects and direct for new projects. OpenCode adapter is experimental; package is unpinned and must be validated before production. Existing evaluation worker remains required. Cancellation is cooperative and may wait for non-container stages. Port check refuses to kill processes. No automatic restart, durable replay or production sandbox guarantee. Run python -m unittest discover -s tests -p test_engine_policy.py -v and existing harness tests.

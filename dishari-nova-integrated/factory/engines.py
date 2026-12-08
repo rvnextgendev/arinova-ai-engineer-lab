@@ -58,3 +58,14 @@ cmd=[sys.executable,'-m','aider','--model','ollama_chat/'+sys.argv[1],
      '--message','Create or repair Python standard library source, unittest tests and README. Preserve unrelated files. '+sys.argv[2]]
 raise SystemExit(subprocess.call(cmd,cwd='/workspace'))
 """
+
+OPENCODE = r"""
+import os, sys, subprocess, json, tempfile
+# OpenCode uses an OpenAI-compatible local Ollama endpoint.
+config = {"provider":{"ollama":{"npm":"@ai-sdk/openai-compatible","name":"Local Ollama","options":{"baseURL":"http://host.docker.internal:11434/v1"},"models":{sys.argv[1]:{"name":sys.argv[1]}}}},"permission":{"edit":"allow","bash":"deny","webfetch":"deny","external_directory":"deny"}}
+with tempfile.TemporaryDirectory() as d:
+    path=os.path.join(d,"opencode.json")
+    with open(path,"w") as f: json.dump(config,f)
+    os.environ["OPENCODE_CONFIG"]=path
+    raise SystemExit(subprocess.call(["opencode","run","--model","ollama/"+sys.argv[1],"Edit actual Python source and add unittest tests. Preserve unrelated files. "+sys.argv[2]],cwd="/workspace"))
+"""

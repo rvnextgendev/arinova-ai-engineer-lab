@@ -1,6 +1,8 @@
 param([ValidateRange(1,65535)][int]$Port = 8795, [switch]$SkipInstall)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+$listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($listener) { throw "Port $Port is occupied by PID $($listener.OwningProcess -join ','). Check active jobs before stopping it, or use -Port 8796." }
 $file = Join-Path $env:LOCALAPPDATA 'DishariNova\settings.json'
 if (Test-Path $file) {
     $saved = Get-Content $file -Raw | ConvertFrom-Json

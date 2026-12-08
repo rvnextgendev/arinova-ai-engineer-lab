@@ -1,7 +1,8 @@
 """Local-only real OpenHands generation. Never mount the source repository or credentials."""
 import os, json, subprocess, threading, time, uuid, tempfile, re, shutil, hashlib
 from pathlib import Path
-from .engines import DIRECT, AIDER
+from .engines import DIRECT, AIDER, OPENCODE
+from . import engine_policy as policy
 from . import engineering_harness as harness
 from . import v04_harness as v04
 from fastapi import APIRouter, HTTPException
@@ -83,6 +84,9 @@ class Requirement(BaseModel):
     repository: str = ''
     base_branch: str = 'main'
     normalize_rtf: bool = False
+    fallback: bool = True
+    timeout_seconds: int = Field(default=600, ge=60, le=900)
+    max_engine_attempts: int = Field(default=4, ge=1, le=8)
 
 @router.get("/models")
 def models():
@@ -90,13 +94,13 @@ def models():
 
 @router.get("/engines")
 def engines():
-    return {"engines": ["auto", "direct", "openhands", "aider"], "aider_image": os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker")}
+    return {"engines": ["auto", *policy.ENGINES], "aider_image": os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker")}
 
 def select_engine(engine, mode):
     if engine not in engines()["engines"]:
         raise HTTPException(400, "Unsupported engine")
     if engine == "auto":
-        return "openhands" if mode == "existing" else "direct"
+        return policy.order("auto", mode)[0]
     if engine == "direct" and mode == "existing":
         raise HTTPException(400, "Direct engine is limited to new/local projects")
     return engine
@@ -114,7 +118,7 @@ def run_container(job, phase, script, args, network):
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
-           "-w", "/workspace", "--entrypoint", "python", (os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if phase == "generate" and job.get("active_engine", job.get("engine")) == "aider" else IMAGE), "-u", "-", *args]
+           "-w", "/workspace", "--entrypoint", "python", (policy.image(job.get("active_engine", job["engine"]), IMAGE) if phase == "generate" else IMAGE), "-u", "-", *args]
     started = time.monotonic()
     with LOCK:
         job.update(stage=phase, live_log="", container=name)
@@ -124,8 +128,13 @@ def run_container(job, phase, script, args, network):
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as proc:
                 proc.stdin.write(script.encode())
                 proc.stdin.close()
-                deadline = started + (900 if phase == "generate" else 90)
+                deadline = started + (job["timeout_seconds"] if phase == "generate" else 90)
                 while proc.poll() is None:
+                    if job.get("cancel_requested"):
+                        subprocess.run(["docker","rm","-f",name],capture_output=True,timeout=20)
+                        proc.kill()
+                        proc.wait(timeout=10)
+                        raise RuntimeError("Job cancelled")
                     with open(output.name, "rb") as reader:
                         reader.seek(0, 2)
                         reader.seek(max(0, reader.tell()-24000))
@@ -153,7 +162,7 @@ def run_container(job, phase, script, args, network):
 
 def generate(job, requirement):
     engine = job.get("active_engine", job.get("engine", "openhands"))
-    script = {"direct": DIRECT, "aider": AIDER, "openhands": WORKER}[engine]
+    script = {"direct": DIRECT, "aider": AIDER, "openhands": WORKER, "opencode": OPENCODE}[engine]
     event(job, "Starting generation engine", engine=engine, model=job["model"])
     if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
         raise RuntimeError(engine + " generation failed; inspect output")
@@ -214,17 +223,22 @@ def execute(job, requirement):
         def generation(state: State):
             prompt = requirement + ("\nFix evaluation failures: " + state["feedback"] if state["feedback"] else "")
             current = job.get("active_engine", job["engine"])
-            candidates = [current] + v04.alternatives(current, job["mode"])
+            candidates = policy.order(current, job["mode"], job["fallback"])
             if state["feedback"]:
                 candidates = candidates[1:] + candidates[:1]
             for engine in candidates:
-                image = os.getenv("DISHARI_AIDER_IMAGE", "arinova-aider-worker") if engine == "aider" else IMAGE
+                if job.get("cancel_requested"):
+                    raise RuntimeError("Job cancelled")
+                if job["engine_attempts"] >= job["max_engine_attempts"]:
+                    raise RuntimeError("Generation attempt budget exhausted")
+                image = policy.image(engine, IMAGE)
                 try:
                     if subprocess.run(["docker","image","inspect",image],capture_output=True,timeout=20).returncode:
                         event(job,"Fallback engine unavailable",engine=engine)
                         continue
                     job["active_engine"] = engine
                     event(job,"Execution engine selected",engine=engine,attempt=state["attempt"]+1)
+                    job["engine_attempts"] += 1
                     generate(job,prompt)
                     return {}
                 except (RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -275,6 +289,8 @@ def execute(job, requirement):
         event(job, "Harness change evidence recorded")
         if job["mode"] == "existing":
             delivery_precheck(job, evidence["changes"])
+        if job.get("cancel_requested"):
+            raise RuntimeError("Job cancelled")
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
@@ -283,7 +299,7 @@ def execute(job, requirement):
         job.setdefault("harness", {})["failure_category"] = harness.classify(str(exc))
         event(job, "Failed", error=str(exc))
         with LOCK:
-            job.update(status="failed", stage="failed", finished_at=time.time())
+            job.update(status="cancelled" if job.get("cancel_requested") else "failed", stage="cancelled" if job.get("cancel_requested") else "failed", finished_at=time.time())
 
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
@@ -297,7 +313,7 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf}
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf, "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
