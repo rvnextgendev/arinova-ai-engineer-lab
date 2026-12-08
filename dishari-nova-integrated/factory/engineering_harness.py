@@ -38,3 +38,39 @@ def protect(before, after, tests):
     if delta["deleted"]:
         raise RuntimeError("Existing file deletions are unsupported by delivery")
     return delta
+
+def classify(message):
+    message = message.lower()
+    for category, terms in (
+        ("timeout", ("timed out", "timeout")),
+        ("baseline", ("baseline",)),
+        ("integrity", ("original tests", "symbolic links", "deletions")),
+        ("infrastructure", ("docker", "ollama", "github", "preflight")),
+        ("validation", ("unit tests", "compilation", "evaluation")),
+    ):
+        if any(term in message for term in terms):
+            return category
+    return "execution"
+
+def preflight(model, image, mode, engine, run=None, fetch=None):
+    import subprocess, json, urllib.request
+    run = run or subprocess.run
+    fetch = fetch or urllib.request.urlopen
+    checks = {}
+    def command(name, args):
+        try:
+            checks[name] = "passed" if run(args, capture_output=True, timeout=15).returncode == 0 else "failed"
+        except (OSError, subprocess.TimeoutExpired):
+            checks[name] = "failed"
+    command("docker", ["docker", "info"])
+    command("worker_image", ["docker", "image", "inspect", image])
+    if mode != "local":
+        command("github_auth", ["gh", "auth", "status"])
+        command("git", ["git", "--version"])
+    try:
+        with fetch("http://127.0.0.1:11434/api/tags", timeout=5) as response:
+            models = json.load(response)["models"]
+        checks["ollama_model"] = "passed" if any(x.get("name")==model or x.get("name")==model+":latest" for x in models) else "failed"
+    except (OSError, ValueError, KeyError):
+        checks["ollama_model"] = "failed"
+    return checks

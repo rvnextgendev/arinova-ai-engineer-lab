@@ -162,6 +162,11 @@ def execute(job, requirement):
         evidence = {"baseline": "not_applicable", "protected_tests": "not_applicable", "validation": "pending"}
         job["harness"] = evidence
         event(job, "Harness started")
+        job["stage"] = "preflight"
+        evidence["preflight"] = harness.preflight(job["model"], IMAGE, job["mode"], job["engine"])
+        if "failed" in evidence["preflight"].values():
+            raise RuntimeError("Harness preflight failed; inspect evidence")
+        event(job, "Harness preflight passed")
         if job.get("normalize_rtf"):
             from factory.rtf import normalize, generation_prompt
             event(job, "Normalizing requirement with Ollama")
@@ -278,6 +283,7 @@ def execute(job, requirement):
         with LOCK:
             job.update(status="passed", stage="passed", finished_at=time.time())
     except Exception as exc:
+        job.setdefault("harness", {})["failure_category"] = harness.classify(str(exc))
         event(job, "Failed", error=str(exc))
         with LOCK:
             job.update(status="failed", stage="failed", finished_at=time.time())
