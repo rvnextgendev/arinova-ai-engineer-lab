@@ -2,6 +2,7 @@
 import os, json, subprocess, threading, time, uuid, tempfile, re, shutil, hashlib
 from pathlib import Path
 from .engines import DIRECT, AIDER
+from . import engineering_harness as harness
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -158,6 +159,9 @@ def generate(job, requirement):
 
 def execute(job, requirement):
     try:
+        evidence = {"baseline": "not_applicable", "protected_tests": "not_applicable", "validation": "pending"}
+        job["harness"] = evidence
+        event(job, "Harness started")
         if job.get("normalize_rtf"):
             from factory.rtf import normalize, generation_prompt
             event(job, "Normalizing requirement with Ollama")
@@ -173,6 +177,16 @@ def execute(job, requirement):
             event(job, "RTF schema validated")
         if job["mode"] == "existing":
             prepare_existing(job)
+        before = harness.inventory(ROOT/job["id"])
+        evidence["discovery"] = harness.discover(before)
+        event(job, "Harness project discovery completed")
+        if job["mode"] == "existing":
+            evidence["baseline"] = "running"
+            if run_container(job, "baseline", CHECK, [], "none") != 0:
+                evidence["baseline"] = "failed"
+                raise RuntimeError("Existing project baseline failed; enhancement blocked")
+            evidence["baseline"] = "passed"
+            event(job, "Harness baseline passed; original tests protected")
         from langgraph.graph import StateGraph, START, END
         from typing import TypedDict
 
@@ -234,7 +248,12 @@ def execute(job, requirement):
             return {}
 
         def evaluation(state: State):
+            if job["mode"] == "existing":
+                harness.protect(before, harness.inventory(ROOT/job["id"]), evidence["discovery"]["test_files"])
+                evidence["protected_tests"] = "unchanged"
             passed = run_container(job, "evaluate", CHECK, [], "none") == 0
+            evidence["validation"] = "passed" if passed else "failed"
+            evidence["evaluation_attempts"] = state["attempt"] + 1
             if not passed and state["attempt"] >= (3 if job.get("engine") == "direct" else 2):
                 raise RuntimeError("Compilation or unit tests failed after bounded repair attempts")
             if not passed:
@@ -251,6 +270,9 @@ def execute(job, requirement):
         graph.add_edge("generate", "evaluate")
         graph.add_conditional_edges("evaluate", lambda state: END if state["passed"] else "generate", {END: END, "generate": "generate"})
         graph.compile().invoke({"attempt": 0, "feedback": "", "passed": False})
+        after = harness.inventory(ROOT/job["id"])
+        evidence["changes"] = harness.protect(before, after, evidence["discovery"]["test_files"]) if job["mode"] == "existing" else harness.changes(before, after)
+        event(job, "Harness change evidence recorded")
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
