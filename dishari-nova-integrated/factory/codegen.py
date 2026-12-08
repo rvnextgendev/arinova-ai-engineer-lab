@@ -256,6 +256,18 @@ def execute(job, requirement):
             if job["mode"] == "existing":
                 harness.protect(before, harness.inventory(ROOT/job["id"]), evidence["discovery"]["test_files"])
                 evidence["protected_tests"] = "unchanged"
+            if job["mode"] == "existing":
+                delta = harness.changes(before, harness.inventory(ROOT/job["id"]))
+                evidence["changes"] = delta
+                source_changes = [n for n in delta["added"] + delta["modified"] if n.endswith(".py") and not n.rsplit("/",1)[-1].startswith("test")]
+                if not source_changes:
+                    evidence["validation"] = "failed"
+                    evidence["evaluation_attempts"] = state["attempt"] + 1
+                    feedback = "No implementation source changes detected. Edit actual Python implementation files and add separate tests; do not merely describe changes."
+                    event(job, "No-op enhancement blocked", error=feedback)
+                    if state["attempt"] >= 2:
+                        raise RuntimeError(feedback)
+                    return {"passed": False, "attempt": state["attempt"]+1, "feedback": feedback}
             passed = run_container(job, "evaluate", CHECK, [], "none") == 0
             evidence["validation"] = "passed" if passed else "failed"
             evidence["evaluation_attempts"] = state["attempt"] + 1
