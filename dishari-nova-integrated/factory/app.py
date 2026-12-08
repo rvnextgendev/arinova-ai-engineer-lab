@@ -90,3 +90,8 @@ app.include_router(advanced_rag_router)
 
 from factory.skills import router as skills_router
 app.include_router(skills_router)
+
+from factory.github_autonomy import router as github_autonomy_router, startup as github_startup, shutdown as github_shutdown
+app.include_router(github_autonomy_router)
+app.add_event_handler('startup', github_startup)
+app.add_event_handler('shutdown', github_shutdown)
