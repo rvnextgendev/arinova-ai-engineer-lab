@@ -5,7 +5,18 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 ROOT=Path(__file__).parent
-app=FastAPI(title='Dishari Nova')
+from contextlib import asynccontextmanager
+from factory.github_autonomy import startup as github_startup, shutdown as github_shutdown
+
+@asynccontextmanager
+async def lifespan(app):
+    github_startup()
+    try:
+        yield
+    finally:
+        github_shutdown()
+
+app=FastAPI(title='Dishari Nova', lifespan=lifespan)
 DB=Path(os.getenv('DISHARI_DB',str(ROOT/'factory.db')))
 class Model(Protocol):
     def answer(self,question:str,context:str)->str: ...
@@ -91,10 +102,8 @@ app.include_router(advanced_rag_router)
 from factory.skills import router as skills_router
 app.include_router(skills_router)
 
-from factory.github_autonomy import router as github_autonomy_router, startup as github_startup, shutdown as github_shutdown
+from factory.github_autonomy import router as github_autonomy_router
 app.include_router(github_autonomy_router)
-app.add_event_handler('startup', github_startup)
-app.add_event_handler('shutdown', github_shutdown)
 
 from factory.github_demo import router as github_demo_router
 app.include_router(github_demo_router)
