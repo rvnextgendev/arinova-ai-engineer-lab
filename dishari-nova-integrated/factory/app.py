@@ -95,3 +95,6 @@ from factory.github_autonomy import router as github_autonomy_router, startup as
 app.include_router(github_autonomy_router)
 app.add_event_handler('startup', github_startup)
 app.add_event_handler('shutdown', github_shutdown)
+
+from factory.github_demo import router as github_demo_router
+app.include_router(github_demo_router)

@@ -40,6 +40,8 @@ def gh(args):
 def requirement(issue, targets):
     # Target is chosen from operator-controlled mapping, not arbitrary issue URLs.
     labels = {x["name"] for x in issue["labels"]}
+    if LABEL not in labels:
+        raise ValueError("Authorization label required")
     keys = [x for x in labels if x.startswith("dishari-target:")]
     if len(keys) != 1 or keys[0].split(":",1)[1] not in targets:
         raise ValueError("Exactly one configured target label required")
