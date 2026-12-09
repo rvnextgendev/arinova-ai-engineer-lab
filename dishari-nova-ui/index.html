@@ -43,7 +43,15 @@ async function loadFailureInbox(){
  const item=document.createElement('section'), detail=document.createElement('pre');
  detail.textContent=JSON.stringify(record,null,2);item.append(detail);
  if(record.candidate_id){const b=document.createElement('button');b.textContent='Open learning candidate';b.onclick=()=>{document.getElementById('learningToken').value=document.getElementById('failureToken').value;document.getElementById('learningCandidate').value=record.candidate_id;show('Skill Studio');learningCall('/candidates/'+record.candidate_id+'/diff');};item.append(b);}
- const b=document.createElement('button');b.textContent='Acknowledge review';b.disabled=record.status==='reviewed';b.onclick=async()=>{const response=await fetch('/api/failure-intelligence/records/'+record.id+'/review',{method:'POST',headers:{'X-Learning-Token':document.getElementById('failureToken').value}});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};item.append(b);out.append(item);
+ if(!record.candidate_id && record.status==='reviewed'){
+ const category=document.createElement('select');
+ for(const name of ['','timeout','regression','dependency','citation','secret','sql']){const option=document.createElement('option');option.value=name;option.textContent=name||'Select verified failure category';category.append(option);}
+ const evidence=document.createElement('textarea');evidence.placeholder='Describe verified root cause (no secrets)';evidence.setAttribute('aria-label','Investigation evidence');
+ const propose=document.createElement('button');propose.textContent='Create learning candidate';
+ propose.onclick=async()=>{if(!category.value||evidence.value.trim().length<10){alert('Select category and provide investigation evidence');return;}const response=await fetch('/api/failure-intelligence/records/'+record.id+'/propose',{method:'POST',headers:{'Content-Type':'application/json','X-Learning-Token':document.getElementById('failureToken').value},body:JSON.stringify({category:category.value,evidence:evidence.value.trim()})});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};
+ item.append(category,evidence,propose);
+ }
+ const b=document.createElement('button');b.textContent='Acknowledge review';b.disabled=record.status!=='awaiting_review';b.onclick=async()=>{const response=await fetch('/api/failure-intelligence/records/'+record.id+'/review',{method:'POST',headers:{'X-Learning-Token':document.getElementById('failureToken').value}});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};item.append(b);out.append(item);
  }
  }catch(e){out.textContent=String(e);}
 }
