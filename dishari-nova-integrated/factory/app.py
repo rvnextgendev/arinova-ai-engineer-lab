@@ -122,3 +122,6 @@ app.middleware('http')(observe)
 
 from factory.skill_api import router as skill_router
 app.include_router(skill_router)
+
+from factory.learning_api_v06 import router as learning_v06_router
+app.include_router(learning_v06_router)
