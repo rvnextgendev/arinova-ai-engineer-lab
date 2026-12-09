@@ -39,3 +39,38 @@ def rollback(skill:str):
     return {"rolled_back":True}
 @router.get("/skills/{skill}")
 def resolve(skill:str): return {"markdown":call(store().resolve,skill),"scope":"pilot"}
+
+@router.post("/candidates/{v}/git-preview")
+def git_preview(v:int):
+    """Prepare a portable patch only; never mutate the running checkout."""
+    import re, difflib
+    from factory.skill_intelligence import ROOT
+    registry=store()
+    with registry.tx() as c:
+        row=registry.row(c,v)
+        skill=row["skill"]
+        if row["state"]!="pilot-published" or registry.current(c,skill)!=v:
+            raise HTTPException(409,"Candidate must be the active approved version")
+    if not re.fullmatch(r"[a-z0-9-]+",skill):
+        raise HTTPException(409,"Invalid skill name")
+    p=ROOT/skill/"SKILL.md"
+    if not p.is_file() or p.is_symlink() or p.parent.is_symlink():
+        raise HTTPException(409,"Trusted physical skill required")
+    original=p.read_text(encoding="utf-8")
+    effective,active=registry.resolve_for_job(skill)
+    if active!=v:
+        raise HTTPException(409,"Active version changed")
+    _,header,body=original.split("---\n",2)
+    _,_,updated=effective.split("---\n",2)
+    if body.strip()==updated.strip():
+        raise HTTPException(409,"No new lesson to publish")
+    match=re.search(r"(?m)^version: (\d+)\.(\d+)\.(\d+)$",header)
+    if not match:
+        raise HTTPException(409,"Missing semantic version")
+    major,minor,patch=map(int,match.groups())
+    version=f"{major}.{minor+1}.0"
+    header=header[:match.start()]+f"version: {version}"+header[match.end():]
+    content="---\n"+header+"---\n\n"+updated.strip()+"\n"
+    path="dishari-nova-integrated/skills/"+skill+"/SKILL.md"
+    diff="".join(difflib.unified_diff(original.splitlines(True),content.splitlines(True),fromfile="a/"+path,tofile="b/"+path))
+    return {"skill":skill,"version":version,"candidate_id":v,"path":path,"content":content,"patch":diff,"git_committed":False,"sandbox_validated":False}
