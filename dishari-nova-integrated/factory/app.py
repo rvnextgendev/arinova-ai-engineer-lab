@@ -111,3 +111,6 @@ def enterprise_presentation():
 
 from factory.governance import router as governance_router, enforce
 app.include_router(governance_router)
+
+from factory.review import router as review_router
+app.include_router(review_router)
