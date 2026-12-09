@@ -327,6 +327,7 @@ def execute(job, requirement):
     except Exception as exc:
         job.setdefault("harness", {})["failure_category"] = harness.classify(str(exc))
         event(job, "Failed", error=str(exc))
+        candidate = None
         if os.getenv("DISHARI_LEARNING_CAPTURE") == "1" and os.getenv("DISHARI_LEARNING_V06") == "1" and not job.get("cancel_requested"):
             try:
                 from factory.learning_api_v06 import store
@@ -337,6 +338,13 @@ def execute(job, requirement):
                     event(job,"Learning candidate proposed from failure",candidate_id=candidate,category=category)
             except Exception:
                 event(job,"Learning candidate not created; inspect learning registry")
+        if not job.get("cancel_requested"):
+            try:
+                from factory.failure_intelligence import capture
+                failure_id=capture(job["harness"]["failure_category"],"codegen",job["id"],candidate)
+                if failure_id: event(job,"Failure record awaiting review",failure_id=failure_id)
+            except Exception:
+                event(job,"Failure record persistence unavailable")
         with LOCK:
             job.update(status="cancelled" if job.get("cancel_requested") else "failed", stage="cancelled" if job.get("cancel_requested") else "failed", finished_at=time.time())
 
