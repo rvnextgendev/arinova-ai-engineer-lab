@@ -39,3 +39,30 @@ def review(ident:str):
     record["status"]="reviewed"
     save(record)
     return record
+
+from pydantic import BaseModel, Field
+class Investigation(BaseModel):
+    category: str
+    evidence: str = Field(min_length=10,max_length=2000)
+@router.post("/records/{ident}/propose")
+def propose_reviewed(ident:str,body:Investigation):
+    if not re.fullmatch(r"[a-f0-9]{32}",ident):
+        raise HTTPException(404,"Unknown record")
+    p=root()/(ident+".json")
+    if not p.is_file(): raise HTTPException(404,"Unknown record")
+    record=json.loads(p.read_text(encoding="utf-8"))
+    if record.get("candidate_id"):
+        return record
+    if record["status"]!="reviewed":
+        raise HTTPException(409,"Acknowledge review first")
+    if body.category not in RULES:
+        raise HTTPException(409,"Choose a supported category after investigation")
+    try:
+        candidate=store().propose(body.category)
+    except (ValueError,KeyError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+    record.update(candidate_id=candidate,reviewed_category=body.category,
+                  status="candidate_pending",proposed_action=RULES[body.category][1])
+    # Evidence is required for reviewer deliberation but not persisted as raw text.
+    save(record)
+    return record
