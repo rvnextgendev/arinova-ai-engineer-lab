@@ -4,7 +4,7 @@ from factory.review import authorize
 import uuid, time, os
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from factory.skill_intelligence import CATALOG, plan, export_skill
+from factory.skill_intelligence import discover, plan, export_skill
 
 router = APIRouter(prefix="/api/skill-intelligence", tags=["skill-intelligence"])
 
@@ -13,7 +13,7 @@ class Requirement(BaseModel):
 
 @router.get("/catalog")
 def catalog():
-    return [s.manifest() for s in CATALOG]
+    return [s.manifest() for s in discover()]
 
 @router.post("/plan")
 def build_plan(body: Requirement):
@@ -24,7 +24,7 @@ def build_plan(body: Requirement):
         emit("skill-routing", "plan", "selected", (time.monotonic()-start)*1000, run_id)
         for item in selected:
             name = item.get("name") if isinstance(item, dict) else str(item)
-            if name in {s.name for s in CATALOG}:
+            if name in {s.name for s in discover()}:
                 emit("skill-selection", name, "selected", 0, run_id)
     return {"mode": "planning-only", "skills": selected, "run_id": run_id}
 
