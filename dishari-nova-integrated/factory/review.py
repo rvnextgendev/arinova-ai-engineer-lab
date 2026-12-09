@@ -42,18 +42,31 @@ def catalog(request: Request):
     authorize(request)
     return list(TESTS)
 @router.post("/api/review/tests/{name}")
-def run(name: str, request: Request):
+def run(name: str, request: Request, mode: str = 'sandbox', confirm_live: bool = False):
     authorize(request)
+    if mode not in ('sandbox','live'):
+        raise HTTPException(400, 'Unknown execution mode')
+    if mode == 'live' and not confirm_live:
+        raise HTTPException(400, 'Live confirmation required')
     if name not in TESTS:
         raise HTTPException(404, "Unknown test")
     start=time.monotonic()
     try:
-        passed=bool(TESTS[name]())
+        if mode == 'live' and name == 'sqlite_reopen':
+            from factory.governance import connect
+            from contextlib import closing
+            with closing(connect()) as c:
+                passed = c.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+        else:
+            passed=bool(TESTS[name]())
         detail="Assertion satisfied" if passed else "Assertion failed"
     except Exception as e:
         passed=False
         detail=type(e).__name__
-    return {"test":name,"status":"PASS" if passed else "FAIL","detail":detail,"ms":round((time.monotonic()-start)*1000,2)}
+    result = {"test":name,"mode":mode,"status":"PASS" if passed else "FAIL","detail":detail,"ms":round((time.monotonic()-start)*1000,2)}
+    from factory.telemetry import emit
+    emit("test", mode + ":" + name, result["status"], result["ms"])
+    return result
 @router.get("/api/review/health")
 def status(request: Request):
     authorize(request)
