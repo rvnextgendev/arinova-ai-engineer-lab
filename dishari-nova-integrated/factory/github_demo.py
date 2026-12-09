@@ -24,6 +24,8 @@ class Ticket(BaseModel):
     title: str = Field(min_length=5,max_length=150)
     body: str = Field(min_length=5,max_length=3400)
     mode: str = "new"
+    stack: str = "python"
+    backlog_only: bool = False
 
 def local(request):
     if not request.client or request.client.host not in {"127.0.0.1","::1"}:
@@ -93,7 +95,15 @@ def ticket(data: Ticket, request: Request):
     if not ga.worker or not ga.worker.is_alive():
         raise HTTPException(409,"Set up demo first")
     owner,source,targets=ga.config()
-    return {"url":call(["issue","create","--repo",owner+"/"+source,"--title",data.title,"--body",data.body,"--label",ga.LABEL,"--label","dishari-target:"+data.mode])}
+    if data.stack not in {"python","angular","dotnet","fullstack","other"}:
+        raise HTTPException(400,"Unsupported technology selection")
+    backlog = data.backlog_only or data.stack != "python"
+    technology = {"python":"Python","angular":"Angular","dotnet":".NET (dotnet / C#)","fullstack":"Angular + .NET + SQL","other":"Other / as specified"}[data.stack]
+    body = "## Technology\n"+technology+"\n\n## Scenario\n"+data.mode+"\n\n"+data.body
+    args=["issue","create","--repo",owner+"/"+source,"--title",data.title,"--body",body]
+    if not backlog:
+        args += ["--label",ga.LABEL,"--label","dishari-target:"+data.mode]
+    return {"url":call(args),"stack":data.stack,"backlog_only":backlog,"execution_queued":not backlog}
 
 @router.get("/api/demo/health")
 def health(request: Request):
