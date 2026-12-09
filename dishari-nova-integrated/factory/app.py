@@ -114,3 +114,7 @@ app.include_router(governance_router)
 
 from factory.review import router as review_router
 app.include_router(review_router)
+
+from factory.telemetry import router as telemetry_router, observe
+app.include_router(telemetry_router)
+app.middleware('http')(observe)
