@@ -20,7 +20,7 @@ def env(tmp_path, monkeypatch):
     return TestClient(app)
 
 def job(mode="new"):
-    j = dict(id="abc123", status="running", model="llama3.2:3b", mode=mode, repository="employee-demo", base_branch="main", events=[])
+    j = dict(id="abc123", status="running", model="llama3.2:3b", mode=mode, repository="employee-demo", base_branch="main", events=[], engine="openhands", fallback=False, engine_attempts=0, max_engine_attempts=4, timeout_seconds=600)
     c.JOBS[j["id"]] = j
     (c.ROOT/j["id"]).mkdir()
     return j
@@ -31,6 +31,9 @@ def test_invalid_target(env):
 def test_repair_and_approval(env, monkeypatch):
     j = job()
     phases = []
+    monkeypatch.setattr(c.harness, "preflight", lambda *args: {"docker": "passed"})
+    monkeypatch.setattr(c.v04, "acceptance", lambda *args: (None, None))
+    monkeypatch.setattr(c.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0))
     def worker(j, phase, script, args, network):
         if phase == "generate":
             assert args[0] == j["model"]
@@ -76,7 +79,7 @@ def test_existing_real_git(env, tmp_path, monkeypatch):
     c.prepare_existing(j)
     assert (c.ROOT/j["id"]/"app.py").read_text()=="x=1"
     (c.ROOT/j["id"]/"app.py").write_text("x=2")
-    j.update(status="passed",digest=c.source_digest(c.ROOT/j["id"]))
+    j.update(status="passed",digest=c.source_digest(c.ROOT/j["id"]), harness={"changes": {"added": [], "modified": ["app.py"], "deleted": []}})
     response=env.post("/api/codegen/jobs/abc123/deliver",json={"approve":True})
     assert response.status_code==200, response.text
     assert original(["git","--git-dir",str(bare),"show","factory/abc123:app.py"])=="x=2"
@@ -98,7 +101,11 @@ def test_local_worker_disables_reasoning():
 
 def test_explicit_model_selection(env, monkeypatch):
     monkeypatch.setattr(c, "MODEL", "qwen2.5-coder:7b")
-    monkeypatch.setattr(c.threading.Thread, "start", lambda self: None)
+    class DeferredThread:
+        def __init__(self, *args, **kwargs): pass
+        def start(self): pass
+    from types import SimpleNamespace
+    monkeypatch.setattr(c, "threading", SimpleNamespace(Thread=DeferredThread))
     response = env.post("/api/codegen/jobs", json={"requirements":"make app", "model":"llama3.2:3b"})
     assert response.status_code == 202
     assert response.json()["model"] == "llama3.2:3b"
