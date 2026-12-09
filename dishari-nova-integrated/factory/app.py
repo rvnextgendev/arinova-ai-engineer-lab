@@ -61,6 +61,7 @@ def capabilities():
     return {c:registry.names(c) for c in ('llm','retrieval','workflow')}
 @app.post('/api/ask')
 def ask(q:Question):
+    enforce(q.question, 'input')
     try:
         model=registry.resolve('llm',q.provider)
         retrieve=registry.resolve('retrieval',q.retrieval)
@@ -69,8 +70,10 @@ def ask(q:Question):
     best=retrieve(q.question,rows)
     if not best:return {'answer':'No matching evidence found','sources':[]}
     context='\n'.join(f'[{i}] {r[0]} / {r[1]}: {r[2]}' for i,r in enumerate(best,1))
+    enforce(context, 'input')
     try: answer=model().answer(q.question,context)
     except Exception as e: raise HTTPException(503,'Model unavailable; check Ollama or use extractive mode') from e
+    enforce(answer, 'output')
     return {'answer':answer,'sources':[{'file':r[0],'location':r[1]} for r in best]}
 from factory.studio import router
 app.include_router(router)
@@ -105,3 +108,6 @@ app.include_router(enterprise_router)
 @app.get('/presentation/enterprise', response_class=HTMLResponse, include_in_schema=False)
 def enterprise_presentation():
     return (ROOT.parent/'docs'/'Enterprise_Integration_Studio.html').read_text(encoding='utf-8')
+
+from factory.governance import router as governance_router, enforce
+app.include_router(governance_router)
