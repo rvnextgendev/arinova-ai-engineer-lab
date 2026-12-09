@@ -205,7 +205,19 @@ def execute(job, requirement):
         discovery_input = requirement + (" existing repository" if job["mode"] == "existing" else "") + " " + json.dumps(evidence["discovery"])[:4000]
         selected_skills = skill_plan(discovery_input)
         evidence["skills"] = selected_skills
-        skill_instructions = "\n\n".join(export_skill(item["name"]) for item in selected_skills)
+        import hashlib
+        guidance = []
+        for item in selected_skills:
+            body = export_skill(item["name"])
+            if os.getenv("DISHARI_LEARNING_APPLY") == "1" and os.getenv("DISHARI_LEARNING_V06") == "1":
+                from factory.learning_api_v06 import store
+                body, version = store().resolve_for_job(item["name"])
+                item["learning_version"] = version
+            item["sha256"] = hashlib.sha256(body.encode()).hexdigest()
+            guidance.append(body)
+        skill_instructions = "\n\n".join(guidance)
+        if len(skill_instructions.encode()) > 24000:
+            raise RuntimeError("Skill context budget exceeded; split core instructions into references")
         event(job, "Organizational skills discovered", skills=selected_skills)
         if os.getenv("DISHARI_REVIEW_MODE") == "1":
             try:
@@ -315,6 +327,16 @@ def execute(job, requirement):
     except Exception as exc:
         job.setdefault("harness", {})["failure_category"] = harness.classify(str(exc))
         event(job, "Failed", error=str(exc))
+        if os.getenv("DISHARI_LEARNING_CAPTURE") == "1" and os.getenv("DISHARI_LEARNING_V06") == "1" and not job.get("cancel_requested"):
+            try:
+                from factory.learning_api_v06 import store
+                from factory.learning_v06 import RULES
+                category = job["harness"]["failure_category"]
+                if category in RULES and RULES[category][0] in {item["name"] for item in job["harness"].get("skills",[])}:
+                    candidate = store().propose(category)
+                    event(job,"Learning candidate proposed from failure",candidate_id=candidate,category=category)
+            except Exception:
+                event(job,"Learning candidate not created; inspect learning registry")
         with LOCK:
             job.update(status="cancelled" if job.get("cancel_requested") else "failed", stage="cancelled" if job.get("cancel_requested") else "failed", finished_at=time.time())
 
