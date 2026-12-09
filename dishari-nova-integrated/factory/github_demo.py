@@ -10,6 +10,7 @@ router = APIRouter()
 lock = threading.Lock()
 
 class Setup(BaseModel):
+    owner: str = Field(default="", max_length=39)
     inbox: str = "engineering-inbox"
     target: str = "calculator-demo"
     branch: str = "main"
@@ -44,15 +45,15 @@ def page(request: Request):
 @router.post("/api/demo/setup")
 def setup(data: Setup, request: Request):
     local(request)
-    owner=os.getenv("DISHARI_GITHUB_OWNER","")
-    if not re.fullmatch(r"[A-Za-z0-9-]+",owner):
-        raise HTTPException(400,"Configure GitHub owner using configure.ps1 first")
+    owner=(data.owner.strip() or os.getenv("DISHARI_GITHUB_OWNER","")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?",owner):
+        raise HTTPException(400,"Enter a valid GitHub username or organization in GitHub owner")
     for name in (data.inbox,data.target):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}",name) or name.lower()=="arinova-ai-engineer-lab":
             raise HTTPException(400,"Invalid demo repository")
     if data.inbox.lower()==data.target.lower():
         raise HTTPException(400,"Inbox and target must differ")
-    codegen.validate_target(codegen.Requirement(requirements="Demo setup",mode="existing",repository=data.target,base_branch=data.branch))
+    # Owner-dependent target validation is performed under the setup lock.
     for mode in ("new","existing"):
         codegen.select_engine(data.engine,mode)
     if data.model and data.model not in codegen.models()["models"]:
@@ -61,6 +62,15 @@ def setup(data: Setup, request: Request):
         if ga.worker and ga.worker.is_alive():
             raise HTTPException(409,"Worker already configured; restart to change settings")
         call(["auth","status"])
+        previous_owner = os.environ.get("DISHARI_GITHUB_OWNER")
+        os.environ["DISHARI_GITHUB_OWNER"] = owner
+        try:
+            codegen.validate_target(codegen.Requirement(requirements="Demo setup",mode="existing",repository=data.target,base_branch=data.branch))
+        finally:
+            if previous_owner is None:
+                os.environ.pop("DISHARI_GITHUB_OWNER", None)
+            else:
+                os.environ["DISHARI_GITHUB_OWNER"] = previous_owner
         full=owner+"/"+data.inbox
         try:
             ga.gh(["repo","view",full,"--json","name"])
@@ -68,6 +78,7 @@ def setup(data: Setup, request: Request):
             call(["repo","create",full,"--private","--add-readme"])
         for label in ("dishari-ready","dishari-target:new","dishari-target:existing"):
             call(["label","create",label,"--repo",full,"--force","--color","1D76DB"])
+        os.environ["DISHARI_GITHUB_OWNER"]=owner
         os.environ["DISHARI_ISSUE_REPO"]=data.inbox
         os.environ["DISHARI_ISSUE_TARGETS"]=json.dumps({m:{"mode":m,"repository":data.target,"base_branch":data.branch,"stack":"python","engine":data.engine,"model":data.model or None,"fallback":data.fallback,"timeout_seconds":data.timeout_seconds,"max_engine_attempts":data.max_engine_attempts} for m in ("new","existing")})
         os.environ["DISHARI_GITHUB_AUTO"]="1"
@@ -94,7 +105,7 @@ def health(request: Request):
             return subprocess.run(args,capture_output=True,timeout=5).returncode == 0
         except (OSError,subprocess.TimeoutExpired):
             return False
-    return {"api":"ready","docker":probe(["docker","info"]),
+    return {"api":"ready","github_owner":os.getenv("DISHARI_GITHUB_OWNER",""),"github_authenticated":probe(["gh","auth","status"]),"docker":probe(["docker","info"]),
             "engines":{e:probe(["docker","image","inspect",engine_policy.image(e,codegen.IMAGE)]) for e in engine_policy.ENGINES},
             "listener":bool(ga.worker and ga.worker.is_alive()),
             "active_jobs":sum(j["status"] in {"running","delivering"} for j in list(codegen.JOBS.values()))}
