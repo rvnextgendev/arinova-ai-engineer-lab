@@ -118,3 +118,7 @@ app.include_router(review_router)
 from factory.telemetry import router as telemetry_router, observe
 app.include_router(telemetry_router)
 app.middleware('http')(observe)
+
+
+from factory.skill_api import router as skill_router
+app.include_router(skill_router)
