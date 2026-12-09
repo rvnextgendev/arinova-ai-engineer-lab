@@ -58,7 +58,9 @@ def run(id:str,provider:str='local'):
         if not row or row['status']!='approved': raise HTTPException(409,'Approved plan required')
         if c.execute("update projects set status='running' where id=? and status='approved'",(id,)).rowcount!=1: raise HTTPException(409,'Already running')
         studio.event(c,id,'Execution started: '+provider)
-    try: results=workflow().execute(row['scenario'])
+    try:
+        from factory.acceptance import execute_checked
+        results=execute_checked(workflow(),row['scenario'])
     except Exception: results=[{'stage':'execution','status':'failed'}]
     status='failed' if not results or any(r['status']=='failed' for r in results) else ('validated' if all(r['status']=='passed' for r in results) else 'planned')
     with studio.connect() as c:
