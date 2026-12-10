@@ -51,11 +51,39 @@ async function loadFailureInbox(){
  propose.onclick=async()=>{if(!category.value||evidence.value.trim().length<10){alert('Select category and provide investigation evidence');return;}const response=await fetch('/api/failure-intelligence/records/'+record.id+'/propose',{method:'POST',headers:{'Content-Type':'application/json','X-Learning-Token':document.getElementById('failureToken').value},body:JSON.stringify({category:category.value,evidence:evidence.value.trim()})});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};
  item.append(category,evidence,propose);
  }
- const b=document.createElement('button');b.textContent='Acknowledge review';b.disabled=record.status!=='awaiting_review';b.onclick=async()=>{const response=await fetch('/api/failure-intelligence/records/'+record.id+'/review',{method:'POST',headers:{'X-Learning-Token':document.getElementById('failureToken').value}});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};item.append(b);out.append(item);
+ const b=document.createElement('button');b.textContent='Acknowledge review';b.disabled=record.status!=='awaiting_review';b.onclick=async()=>{const response=await fetch('/api/failure-intelligence/records/'+record.id+'/review',{method:'POST',headers:{'X-Learning-Token':document.getElementById('failureToken').value}});if(response.ok)loadFailureInbox();else detail.textContent=await response.text();};item.append(b);addFallbackControls(item,record);out.append(item);
  }
  }catch(e){out.textContent=String(e);}
 }
 </script></section></div></main><script>
+async function fallbackRequest(path,body){
+ const opts={headers:{'X-Learning-Token':document.getElementById('failureToken').value}};
+ if(body!==undefined){opts.method='POST';opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(body);}
+ const res=await fetch('/api/failure-intelligence'+path,opts),data=await res.json();
+ if(!res.ok)throw Error(JSON.stringify(data));return data;
+}
+function addFallbackControls(item,record){
+ const panel=document.createElement('div'),status=document.createElement('p'),f=record.fallback||{};
+ panel.append(status);status.textContent='Fallback approval: '+(f.state||'Not mapped');
+ const path='/records/'+record.id+'/fallback';
+ function field(label,type='input',value=''){const l=document.createElement('label'),e=document.createElement(type);l.textContent=label;e.value=value;l.append(e);panel.append(l);return e;}
+ function button(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=async()=>{b.disabled=true;try{await fn();await loadFailureInbox()}catch(e){status.textContent=e.message;b.disabled=false;}};panel.append(b);}
+ if(f.patch){const pre=document.createElement('pre');pre.textContent=f.patch;panel.append(pre);}
+ if(!f.state||f.state==='rejected'||f.state==='pending_approval'){
+ const category=field('Category (existing or new)','input',f.category||record.category);
+ const choices=document.createElement('datalist');choices.id='categories-'+record.id;category.setAttribute('list',choices.id);panel.append(choices);
+ const mode=field('Map to existing skill or create new','select');for(const [v,t] of [['existing','Existing skill'],['new','New skill']]){const o=document.createElement('option');o.value=v;o.textContent=t;mode.append(o);}
+ const skill=field('Existing skill','select'),name=field('New skill name (lowercase-hyphenated)'),description=field('New skill description'),tags=field('New skill tags (comma separated)'),lesson=field('Verified corrective lesson (no secrets)','textarea');
+ function toggle(){const n=mode.value==='new';skill.parentElement.hidden=n;for(const e of [name,description,tags])e.parentElement.hidden=!n;}mode.onchange=toggle;toggle();
+ fallbackRequest('/mapping-options').then(data=>{for(const c of data.categories){const o=document.createElement('option');o.value=c;choices.append(o);}for(const x of data.skills){const o=document.createElement('option');o.value=x.name;o.textContent=x.name;skill.append(o);}}).catch(e=>status.textContent=e.message);
+ button('Prepare skill proposal',()=>fallbackRequest(path,{category:category.value,skill:mode.value==='new'?name.value:skill.value,new_skill:mode.value==='new',description:description.value,tags:tags.value.split(',').map(x=>x.trim()).filter(Boolean),lesson:lesson.value}));
+ }
+ if(f.state==='pending_approval'){const reviewer=field('Reviewer name');button('Approve proposal',()=>fallbackRequest(path+'/decision',{reviewer:reviewer.value,approve:true}));button('Reject proposal',()=>fallbackRequest(path+'/decision',{reviewer:reviewer.value,approve:false}));}
+ if(f.state==='approved'){button('Apply approved SKILL.md locally',()=>{if(!confirm('Update trusted local skill file? Review the diff first.'))throw Error('Cancelled');return fallbackRequest(path+'/apply',{});});}
+ if(f.state==='approved'||f.state==='applied'){button('Download approved Git patch',()=>{const url=URL.createObjectURL(new Blob([f.patch],{type:'text/plain'}));const a=document.createElement('a');a.href=url;a.download=f.skill+'-'+f.version+'.patch';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});}
+ item.append(panel);
+}
+</script><script>
 (function(){
  const selector=document.getElementById('novaTheme'), media=matchMedia('(prefers-color-scheme: dark)');
  let preference='dark';try{preference=localStorage.getItem('nova-theme')||'dark'}catch(e){}
