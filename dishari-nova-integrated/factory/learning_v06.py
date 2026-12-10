@@ -71,6 +71,24 @@ class Store:
             c.execute("DELETE FROM active WHERE skill=?",(skill,))
             if parent: c.execute("INSERT INTO active VALUES (?,?)",(skill,parent))
             self.event(c,"rollback",v)
+    def resolve_for_job(self,skill):
+        """Apply only approved append-only lessons to the current trusted baseline."""
+        with self.tx() as c:
+            v=self.current(c,skill)
+            baseline=export_skill(skill)
+            lessons=[]
+            seen=set()
+            while v:
+                if v in seen: raise ValueError("Invalid learning chain")
+                seen.add(v)
+                r=self.row(c,v)
+                if r["skill"]!=skill or r["state"]!="pilot-published":
+                    raise ValueError("Unapproved learning version")
+                matches=[lesson for name,lesson in RULES.values() if name==skill and r["body"]==r["base"].rstrip()+"\n\n- "+lesson+"\n"]
+                if len(matches)!=1: raise ValueError("Invalid learned lesson")
+                lessons.append(matches[0])
+                v=r["parent"]
+            return baseline.rstrip()+"".join("\n\n- "+lesson for lesson in reversed(lessons) if lesson not in baseline)+"\n", self.current(c,skill)
     def resolve(self,skill):
         with self.tx() as c:
             v=self.current(c,skill)
