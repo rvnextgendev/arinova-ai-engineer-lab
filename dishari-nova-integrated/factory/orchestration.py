@@ -44,13 +44,13 @@ def graph_plan(task,provider):
 def capabilities():
     import importlib.util
     import os
-    return {"mcp_auto":os.getenv("DISHARI_MCP_AUTO") == "1","langgraph_installed":importlib.util.find_spec("langgraph") is not None,"mcp_installed":importlib.util.find_spec("mcp") is not None,"execution":"planning only","git_delivery":"manual review required"}
+    return {"mcp_auto":os.getenv("DISHARI_MCP_AUTO") == "1","mcp_project_modes":["existing","new","local"],"langgraph_installed":importlib.util.find_spec("langgraph") is not None,"mcp_installed":importlib.util.find_spec("mcp") is not None,"execution":"planning only","git_delivery":"manual review required"}
 
-def mcp_server(root=None):
+def mcp_server(root=None, generated=False):
     from factory.intelligence import inventory
     from pathlib import Path
     def report():
-        return inventory(Path(root).resolve()) if root else dna()
+        return inventory(Path(root).resolve(), generated=generated) if root else dna()
     from mcp.server.fastmcp import FastMCP
     server=FastMCP("dishari-readonly")
     @server.tool()
@@ -90,4 +90,4 @@ async def validate_mcp(request: Request):
 
 if __name__=="__main__":
     import sys
-    mcp_server(sys.argv[1] if len(sys.argv)>1 else None).run(transport="stdio")
+    mcp_server(sys.argv[1] if len(sys.argv)>1 else None, generated="--generated" in sys.argv[2:]).run(transport="stdio")
