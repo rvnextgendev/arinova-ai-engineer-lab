@@ -7,7 +7,10 @@ def test_mcp_target_workspace(tmp_path):
     (tmp_path / "employee.py").write_text("def search():\n    return []\n")
     (tmp_path / "service.py").write_text("import employee\n")
     subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
-    result = asyncio.run(validate(root=tmp_path, task="employee search"))
+    events = []
+    result = asyncio.run(validate(root=tmp_path, task="employee search", on_event=lambda name, status, details: events.append((name, status, details))))
+    assert [(name, status) for name, status, _ in events] == [(name, status) for name in ("initialize", "tools/list", "repository_inventory", "change_impact") for status in ("running", "passed")]
+    assert all(details["ms"] >= 0 for _, status, details in events if status == "passed")
     assert result["status"] == "passed", result
     assert set(result["files"]) == {"employee.py", "service.py"}
     impact = next(s["result"] for s in result["steps"] if s["step"] == "change_impact")
