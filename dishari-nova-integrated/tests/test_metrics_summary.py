@@ -18,3 +18,40 @@ def test_metrics_empty_and_persistent(tmp_path, monkeypatch):
     assert result["breakdown"]["codegen"]["passed"]["mean_ms"] == 100
     assert "request" not in result["breakdown"]
     assert metrics_summary() == result
+
+
+def test_learning_token_bootstrap(monkeypatch):
+    import json
+    import os
+    import pytest
+    from starlette.requests import Request
+    from fastapi import HTTPException
+    from factory.review import assign_learning_token
+    from factory.learning_api_v06 import authorize
+
+    def request(origin="http://127.0.0.1:8795", client="127.0.0.1", bootstrap="1"):
+        return Request({"type": "http", "method": "POST", "scheme": "http",
+            "path": "/api/review/learning-token", "root_path": "",
+            "server": ("127.0.0.1", 8795), "client": (client, 1234),
+            "headers": [(b"host", b"127.0.0.1:8795"),
+                        (b"origin", origin.encode()),
+                        (b"x-learning-bootstrap", bootstrap.encode())]})
+
+    monkeypatch.delenv("DISHARI_LEARNING_TOKEN", raising=False)
+    monkeypatch.setenv("DISHARI_LEARNING_V06", "0")
+    monkeypatch.setenv("DISHARI_REVIEW_MODE", "0")
+    with pytest.raises(HTTPException):
+        assign_learning_token(request())
+    monkeypatch.setenv("DISHARI_REVIEW_MODE", "1")
+    for invalid in (request(origin="https://example.com"), request(client="192.0.2.1"), request(bootstrap="")):
+        with pytest.raises(HTTPException):
+            assign_learning_token(invalid)
+    assert not os.getenv("DISHARI_LEARNING_TOKEN")
+    response = assign_learning_token(request())
+    token = json.loads(response.body)["token"]
+    assert len(token) >= 32
+    assert response.headers["cache-control"] == "no-store"
+    authorize(token)
+    assert json.loads(assign_learning_token(request()).body)["token"] == token
+    with pytest.raises(HTTPException):
+        authorize("wrong")
