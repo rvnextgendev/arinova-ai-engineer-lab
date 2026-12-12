@@ -43,7 +43,8 @@ def graph_plan(task,provider):
 @router.get("/capabilities")
 def capabilities():
     import importlib.util
-    return {"langgraph_installed":importlib.util.find_spec("langgraph") is not None,"mcp_installed":importlib.util.find_spec("mcp") is not None,"execution":"planning only","git_delivery":"manual review required"}
+    import os
+    return {"mcp_auto":os.getenv("DISHARI_MCP_AUTO") == "1","langgraph_installed":importlib.util.find_spec("langgraph") is not None,"mcp_installed":importlib.util.find_spec("mcp") is not None,"execution":"planning only","git_delivery":"manual review required"}
 
 def mcp_server(root=None):
     from factory.intelligence import inventory
@@ -63,6 +64,19 @@ def mcp_server(root=None):
     return server
 
 from fastapi import Request
+
+class MCPSettings(BaseModel):
+    enabled: bool
+
+@router.post("/mcp/settings")
+def mcp_settings(settings: MCPSettings, request: Request):
+    import os
+    from factory.review import authorize
+    authorize(request)
+    if request.headers.get("origin") != str(request.base_url).rstrip("/") or request.headers.get("x-mcp-settings") != "1":
+        raise HTTPException(403, "Same-origin Studio request required")
+    os.environ["DISHARI_MCP_AUTO"] = "1" if settings.enabled else "0"
+    return {"mcp_auto": settings.enabled, "scope": "server session"}
 
 @router.post("/mcp/validate")
 async def validate_mcp(request: Request):
