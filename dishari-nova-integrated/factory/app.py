@@ -154,3 +154,6 @@ app.include_router(github_demo_router)
 
 from factory.failure_intelligence import router as failure_intelligence_router
 app.include_router(failure_intelligence_router)
+
+from factory.model_api import router as model_router
+app.include_router(model_router)
