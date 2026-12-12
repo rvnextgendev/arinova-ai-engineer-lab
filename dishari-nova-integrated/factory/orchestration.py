@@ -50,5 +50,17 @@ def mcp_server():
         return impact(dna(),path)
     return server
 
+from fastapi import Request
+
+@router.post("/mcp/validate")
+async def validate_mcp(request: Request):
+    from factory.review import authorize
+    authorize(request)
+    from factory.mcp_client import validate
+    from factory.telemetry import emit
+    result = await validate()
+    emit("test", "mcp:stdio", "PASS" if result["status"] == "passed" else "FAIL", result["elapsed_ms"])
+    return result
+
 if __name__=="__main__":
     mcp_server().run(transport="stdio")
