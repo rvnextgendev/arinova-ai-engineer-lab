@@ -75,3 +75,21 @@ def status(request: Request):
 def page(request: Request):
     authorize(request)
     return (Path(__file__).parent.parent/"docs"/"Review_Studio.html").read_text(encoding="utf-8")
+
+
+@router.post("/api/review/learning-token")
+def assign_learning_token(request: Request):
+    """Local review session bootstrap; never grants physical skill write permission."""
+    import secrets
+    from fastapi.responses import JSONResponse
+    authorize(request)
+    if request.url.hostname not in ("localhost", "127.0.0.1", "::1") or request.headers.get("origin") != str(request.base_url).rstrip("/") or request.headers.get("x-learning-bootstrap") != "1":
+        raise HTTPException(403, "Same-origin local Studio request required")
+    with _learning_token_lock:
+        token = os.getenv("DISHARI_LEARNING_TOKEN") or secrets.token_urlsafe(32)
+        os.environ["DISHARI_LEARNING_TOKEN"] = token
+        os.environ["DISHARI_LEARNING_V06"] = "1"
+    return JSONResponse({"token": token}, headers={"Cache-Control": "no-store"})
+
+from threading import Lock
+_learning_token_lock = Lock()
