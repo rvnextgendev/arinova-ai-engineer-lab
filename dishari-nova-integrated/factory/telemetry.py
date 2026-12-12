@@ -66,3 +66,26 @@ async def stream(request:Request,after:int=0):
 def page(request:Request):
     authorize(request)
     return (Path(__file__).parent.parent/"docs"/"Observability_Studio.html").read_text(encoding="utf-8")
+
+def metrics_summary():
+    """Aggregate retained real evidence; no inferred test counts or security certification."""
+    with closing(db()) as c:
+        rows = c.execute("SELECT kind,status,COUNT(*),AVG(ms) FROM events WHERE kind IN ('codegen','evaluation','test') GROUP BY kind,status").fetchall()
+    groups = {}
+    for kind,status,count,mean in rows:
+        groups.setdefault(kind,{})[status] = {"count":count,"mean_ms":round(mean,2) if mean is not None else None}
+    def rate(kind, good, bad):
+        counts = groups.get(kind,{})
+        passed = counts.get(good,{}).get("count",0)
+        failed = counts.get(bad,{}).get("count",0)
+        return {"passed":passed,"failed":failed,"rate_pct":round(100*passed/(passed+failed),2) if passed+failed else None}
+    return {"scope":"retained local telemetry (maximum 10000 events)",
+            "codegen":rate("codegen","passed","failed"),
+            "evaluation":rate("evaluation","passed","failed"),
+            "review_checks":rate("test","PASS","FAIL"),
+            "breakdown":groups}
+
+@router.get("/api/events/metrics")
+def metrics(request: Request):
+    authorize(request)
+    return metrics_summary()
