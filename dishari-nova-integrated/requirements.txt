@@ -7,3 +7,4 @@ pytest
 httpx
 pluggy>=1.5,<2
 langgraph>=1,<2
+mcp>=1.12,<2
