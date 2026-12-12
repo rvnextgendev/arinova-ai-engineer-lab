@@ -90,7 +90,12 @@ class Requirement(BaseModel):
 
 @router.get("/models")
 def models():
-    return {"default": MODEL, "models": sorted({MODEL, "llama3.2:3b", "qwen2.5-coder:7b"})}
+    from .model_intelligence import installed_models
+    try:
+        available = installed_models()
+    except Exception:
+        available = []
+    return {"default": MODEL, "models": sorted({MODEL, "llama3.2:3b", "qwen2.5-coder:7b", *available}), "installed": available}
 
 @router.get("/engines")
 def engines():
@@ -397,6 +402,12 @@ def start(req: Requirement):
     validate_target(req)
     engine = select_engine(req.engine, req.mode)
     selected = req.model or MODEL
+    if selected == "auto":
+        from .model_intelligence import installed_models, choose_model
+        try:
+            selected = choose_model(MODEL, installed_models())
+        except Exception as exc:
+            raise HTTPException(503, "No eligible local model available") from exc
     if selected not in models()["models"]:
         raise HTTPException(400, "Unsupported local model")
     with LOCK:
