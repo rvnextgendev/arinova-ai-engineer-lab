@@ -32,7 +32,7 @@ def ollama(prompt: str, model: str) -> str:
     url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
     request = urllib.request.Request(url + "/api/generate",
         data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=90) as response:
+    with urllib.request.urlopen(request, timeout=max(10, min(600, int(os.getenv("DISHARI_RTF_TIMEOUT", "90"))))) as response:
         return json.loads(response.read(262145))["response"]
 
 def normalize(requirement: str, model: str, complete: Callable = ollama) -> RTF:
