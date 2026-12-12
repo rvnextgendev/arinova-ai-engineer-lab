@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-async def validate(path=None):
+async def validate(path=None, root=None, task=''):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     started = time.monotonic()
@@ -23,7 +23,7 @@ async def validate(path=None):
         return data
     try:
         async with asyncio.timeout(90):
-            params = StdioServerParameters(command=sys.executable, args=["-m", "factory.orchestration"],
+            params = StdioServerParameters(command=sys.executable, args=["-m", "factory.orchestration"] + ([str(Path(root).resolve())] if root else []),
                 cwd=str(Path(__file__).resolve().parents[1]))
             async with stdio_client(params) as (reader, writer):
                 async with ClientSession(reader, writer) as session:
@@ -42,7 +42,10 @@ async def validate(path=None):
                         raise ValueError("Empty or invalid repository inventory")
                     record("repository_inventory", t, file_count=len(files), languages=report["languages"],
                            fingerprint=report["fingerprint"], truncated=report["truncated"], skipped_count=len(report["skipped"]))
-                    selected = path or next((f for f in files if f.endswith("/factory/app.py")), files[0])
+                    evidence["files"] = files[:80]
+                    words = set(__import__("re").findall(r"[a-z]{3,}", task.lower()))
+                    ranked = sorted(files, key=lambda f: -sum(w in f.lower() for w in words))
+                    selected = path or (ranked[0] if words else None) or next((f for f in files if f.endswith("/factory/app.py")), files[0])
                     if selected not in files:
                         raise ValueError("Select an inventoried repository path")
                     t = time.monotonic()
