@@ -5,13 +5,16 @@ import sys
 import time
 from pathlib import Path
 
-async def validate(path=None, root=None, task=''):
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+async def validate(path=None, root=None, task='', on_event=None):
     started = time.monotonic()
     evidence = {"transport": "stdio", "status": "failed", "steps": []}
+    def notify(name, status, **details):
+        if on_event:
+            on_event(name, status, details)
     def record(name, start, **details):
-        evidence["steps"].append({"step": name, "ms": round((time.monotonic()-start)*1000, 2), **details})
+        step = {"step": name, "ms": round((time.monotonic()-start)*1000, 2), **details}
+        evidence["steps"].append(step)
+        notify(name, "passed", ms=step["ms"], **details)
     def unpack(result):
         if result.isError:
             raise RuntimeError("MCP tool returned an error")
@@ -21,7 +24,11 @@ async def validate(path=None, root=None, task=''):
         if not isinstance(data, dict):
             raise ValueError("Unexpected MCP response")
         return data
+    active = 'initialize'
     try:
+        notify(active, 'running')
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
         async with asyncio.timeout(90):
             params = StdioServerParameters(command=sys.executable, args=["-m", "factory.orchestration"] + ([str(Path(root).resolve())] if root else []),
                 cwd=str(Path(__file__).resolve().parents[1]))
@@ -30,11 +37,15 @@ async def validate(path=None, root=None, task=''):
                     t = time.monotonic()
                     await session.initialize()
                     record("initialize", t)
+                    active = "tools/list"
+                    notify(active, "running")
                     t = time.monotonic()
                     names = [tool.name for tool in (await session.list_tools()).tools]
                     record("tools/list", t, tools=names)
                     if not {"repository_inventory", "change_impact"}.issubset(names):
                         raise RuntimeError("Required MCP tools missing")
+                    active = "repository_inventory"
+                    notify(active, "running")
                     t = time.monotonic()
                     report = unpack(await session.call_tool("repository_inventory", arguments={}))
                     files = [f["path"] for f in report["files"]]
@@ -48,6 +59,8 @@ async def validate(path=None, root=None, task=''):
                     selected = path or (ranked[0] if words else None) or next((f for f in files if f.endswith("/factory/app.py")), files[0])
                     if selected not in files:
                         raise ValueError("Select an inventoried repository path")
+                    active = "change_impact"
+                    notify(active, "running", path=selected)
                     t = time.monotonic()
                     result = unpack(await session.call_tool("change_impact", arguments={"path": selected}))
                     if result.get("changed") != selected or not isinstance(result.get("potential_dependents"), list):
@@ -56,6 +69,7 @@ async def validate(path=None, root=None, task=''):
         evidence["status"] = "passed"
     except Exception as exc:
         evidence["error"] = type(exc).__name__ + ": " + str(exc)[:300]
+        notify(active, "failed", error=evidence["error"])
     evidence["elapsed_ms"] = round((time.monotonic()-started)*1000, 2)
     return evidence
 
