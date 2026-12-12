@@ -16,3 +16,16 @@ def test_mcp_target_workspace(tmp_path):
     impact = next(s["result"] for s in result["steps"] if s["step"] == "change_impact")
     assert impact["changed"] == "employee.py"
     assert "service.py" in impact["potential_dependents"]
+
+
+def test_mcp_generated_workspace_without_git(tmp_path):
+    (tmp_path / "calculator.py").write_text("def add(a,b):\n    return a+b\n")
+    (tmp_path / "test_calculator.py").write_text("import calculator\n")
+    (tmp_path / ".env").write_text("SECRET=example")
+    result = asyncio.run(validate(root=tmp_path, path="calculator.py", generated=True))
+    assert result["status"] == "passed", result
+    assert set(result["files"]) == {"calculator.py", "test_calculator.py"}
+    step = next(s for s in result["steps"] if s["step"] == "repository_inventory")
+    assert "generated workspace" in step["scope"]
+    impact = next(s["result"] for s in result["steps"] if s["step"] == "change_impact")
+    assert "test_calculator.py" in impact["potential_dependents"]
