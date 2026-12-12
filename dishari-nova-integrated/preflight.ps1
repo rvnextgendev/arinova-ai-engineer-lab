@@ -9,7 +9,7 @@ Check-Native 'Python 3.11' { py -3.11 --version }
 Check-Native 'Git' { git --version }
 Check-Native 'Docker' { docker info --format '{{.ServerVersion}}' }
 $image = if ($env:DISHARI_OPENHANDS_IMAGE) { $env:DISHARI_OPENHANDS_IMAGE } else { 'arinova-openhands-worker' }
-$model = if ($env:DISHARI_CODEGEN_MODEL) { $env:DISHARI_CODEGEN_MODEL } else { 'qwen2.5-coder:7b' }
+$model = if ($env:DISHARI_CODEGEN_MODEL) { $env:DISHARI_CODEGEN_MODEL } else { 'llama3.2:3b' }
 Check-Native 'Worker SDK and Docker-to-Ollama connectivity' {
     docker run --rm --entrypoint python $image -c "import sys,json,urllib.request; from openhands.sdk import LLM,Agent,Conversation,Tool; from openhands.tools.terminal import TerminalTool; from openhands.tools.file_editor import FileEditorTool; models=json.load(urllib.request.urlopen('http://host.docker.internal:11434/api/tags',timeout=10)); assert sys.argv[1] in [m['name'] for m in models['models']], 'Model missing'; print('SDK imports and model availability OK')" $model
 }
