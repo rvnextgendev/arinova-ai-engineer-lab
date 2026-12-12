@@ -348,6 +348,20 @@ def execute(job, requirement):
         with LOCK:
             job.update(status="cancelled" if job.get("cancel_requested") else "failed", stage="cancelled" if job.get("cancel_requested") else "failed", finished_at=time.time())
 
+    finally:
+        # Metrics must never change the execution or approval outcome.
+        try:
+            from factory.telemetry import emit
+            status = job.get("status", "unknown")
+            duration = max(0, (job.get("finished_at", time.time()) - job["started_at"]) * 1000)
+            emit("codegen", job.get("engine", "unknown"), status, duration, job["id"])
+            validation = job.get("harness", {}).get("validation", "not_evaluated")
+            emit("evaluation", "harness", validation, 0, job["id"])
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("Execution metrics persistence unavailable")
+
+
 @router.post("/jobs", status_code=202)
 def start(req: Requirement):
     validate_target(req)
