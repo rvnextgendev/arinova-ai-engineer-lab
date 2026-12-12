@@ -13,16 +13,31 @@ ROOT = Path(__file__).resolve().parents[2]
 EXT = {".py": "Python", ".cs": "C#", ".csproj": ".NET", ".ts": "TypeScript", ".js": "JavaScript", ".html": "HTML", ".sql": "SQL"}
 LIMIT = 500
 
-def inventory(root):
+def inventory(root, generated=False):
     # Only tracked source files; never inspect .env, untracked data or Git internals.
-    raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], timeout=10)
-    paths = sorted(set(raw.decode("utf-8", errors="replace").split("\0")))
+    if generated:
+        import os
+        paths = []
+        visited = 0
+        for folder, dirs, names in os.walk(root, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in {"node_modules","bin","obj","generated","__pycache__","venv"} and not (Path(folder)/d).is_symlink())
+            for name in sorted(names):
+                visited += 1
+                if visited > 10000:
+                    raise ValueError("Generated workspace scan budget exceeded")
+                if not name.startswith(".") and Path(name).suffix.lower() in EXT:
+                    paths.append((Path(folder)/name).relative_to(root).as_posix())
+            if len(paths) > LIMIT:
+                break
+    else:
+        raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], timeout=10)
+        paths = sorted(set(raw.decode("utf-8", errors="replace").split("\\0")))
     candidates = [p for p in paths if Path(p).suffix.lower() in EXT and not any(x in Path(p).parts for x in ("node_modules", "bin", "obj", ".venv", "generated"))]
     files, edges, skipped = [], [], []
     for name in candidates[:LIMIT]:
         p = root / name
         try:
-            if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()) or p.stat().st_size > 250000:
+            if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root.resolve()) or p.stat().st_size > 250000:
                 skipped.append(name)
                 continue
             data = p.read_bytes()
@@ -45,7 +60,7 @@ def inventory(root):
     for f in files:
         counts[f["language"]] = counts.get(f["language"], 0) + 1
     fingerprint = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-    return {"fingerprint": fingerprint, "files": files, "languages": counts, "dependencies": edges, "skipped": skipped, "truncated": len(candidates)>LIMIT, "scope": "tracked working-tree source, maximum 500 files"}
+    return {"fingerprint": fingerprint, "files": files, "languages": counts, "dependencies": edges, "skipped": skipped, "truncated": len(candidates)>LIMIT, "scope": ("generated workspace source" if generated else "tracked working-tree source") + ", maximum 500 files"}
 
 def impact(report, changed):
     known = {f["path"] for f in report["files"]}
