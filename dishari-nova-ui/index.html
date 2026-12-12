@@ -50,7 +50,20 @@ function downloadSkillPatch(){
  const url=URL.createObjectURL(new Blob([preparedSkillPatch.patch],{type:'text/plain'}));
  const a=document.createElement('a');a.href=url;a.download=preparedSkillPatch.skill+'-'+preparedSkillPatch.version+'.patch';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-</script></section></div><div data-page="Failure Studio" hidden><section><h2>Failure Intelligence &amp; Approval Inbox</h2><label>Learning token<input id="failureToken" type="password" autocomplete="off"></label><button onclick="show('Skill Studio')">Open Skill Studio approvals</button><p>Automatically captured terminal generation failures. Review a record, then use the existing candidate validation and approval controls. Acknowledging a failure does not approve a code change.</p><button onclick="loadFailureInbox()">Refresh failure inbox</button><div id="failureInbox"></div><script>
+</script></section></div><div data-page="Failure Studio" hidden><section><h2>Failure Intelligence &amp; Approval Inbox</h2><label>Learning token<input id="failureToken" type="password" autocomplete="off"></label><button id="assignFailureToken" onclick="assignFailureLearningToken()">Generate &amp; Assign Token</button><p id="failureTokenStatus" role="status"></p><button onclick="show('Skill Studio')">Open Skill Studio approvals</button><p>Automatically captured terminal generation failures. Review a record, then use the existing candidate validation and approval controls. Acknowledging a failure does not approve a code change.</p><button onclick="loadFailureInbox()">Refresh failure inbox</button><div id="failureInbox"></div><script>
+async function assignFailureLearningToken(){
+ const button=document.getElementById('assignFailureToken'), status=document.getElementById('failureTokenStatus');
+ button.disabled=true;status.textContent='Assigning local learning token...';
+ try{
+ const res=await fetch('/api/review/learning-token',{method:'POST',headers:{'X-Learning-Bootstrap':'1'},cache:'no-store'});
+ if(!res.ok)throw Error('HTTP '+res.status+' — enable local review mode and open Studio on localhost');
+ const data=await res.json();
+ document.getElementById('failureToken').value=data.token;
+ document.getElementById('learningToken').value=data.token;
+ status.textContent='Learning token assigned for this server session.';
+ await loadFailureInbox();
+ }catch(e){status.textContent=e.message;}finally{button.disabled=false;}
+}
 async function loadFailureInbox(){
  const out=document.getElementById('failureInbox');out.textContent='Loading';
  try{
