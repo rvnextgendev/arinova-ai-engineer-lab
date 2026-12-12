@@ -1,0 +1,62 @@
+"""Real MCP stdio smoke client. No direct calls to repository tools."""
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+async def validate(path=None):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    started = time.monotonic()
+    evidence = {"transport": "stdio", "status": "failed", "steps": []}
+    def record(name, start, **details):
+        evidence["steps"].append({"step": name, "ms": round((time.monotonic()-start)*1000, 2), **details})
+    def unpack(result):
+        if result.isError:
+            raise RuntimeError("MCP tool returned an error")
+        data = getattr(result, "structuredContent", None)
+        if data is None:
+            data = json.loads(next(c.text for c in result.content if c.type == "text"))
+        if not isinstance(data, dict):
+            raise ValueError("Unexpected MCP response")
+        return data
+    try:
+        async with asyncio.timeout(90):
+            params = StdioServerParameters(command=sys.executable, args=["-m", "factory.orchestration"],
+                cwd=str(Path(__file__).resolve().parents[1]))
+            async with stdio_client(params) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    t = time.monotonic()
+                    await session.initialize()
+                    record("initialize", t)
+                    t = time.monotonic()
+                    names = [tool.name for tool in (await session.list_tools()).tools]
+                    record("tools/list", t, tools=names)
+                    if not {"repository_inventory", "change_impact"}.issubset(names):
+                        raise RuntimeError("Required MCP tools missing")
+                    t = time.monotonic()
+                    report = unpack(await session.call_tool("repository_inventory", arguments={}))
+                    files = [f["path"] for f in report["files"]]
+                    if not files or not report.get("fingerprint"):
+                        raise ValueError("Empty or invalid repository inventory")
+                    record("repository_inventory", t, file_count=len(files), languages=report["languages"],
+                           fingerprint=report["fingerprint"], truncated=report["truncated"], skipped_count=len(report["skipped"]))
+                    selected = path or next((f for f in files if f.endswith("/factory/app.py")), files[0])
+                    if selected not in files:
+                        raise ValueError("Select an inventoried repository path")
+                    t = time.monotonic()
+                    result = unpack(await session.call_tool("change_impact", arguments={"path": selected}))
+                    if result.get("changed") != selected or not isinstance(result.get("potential_dependents"), list):
+                        raise ValueError("Invalid impact response")
+                    record("change_impact", t, result=result)
+        evidence["status"] = "passed"
+    except Exception as exc:
+        evidence["error"] = type(exc).__name__ + ": " + str(exc)[:300]
+    evidence["elapsed_ms"] = round((time.monotonic()-started)*1000, 2)
+    return evidence
+
+if __name__ == "__main__":
+    result = asyncio.run(validate(sys.argv[1] if len(sys.argv)>1 else None))
+    print(json.dumps(result, indent=2))
+    sys.exit(0 if result["status"] == "passed" else 1)
