@@ -157,3 +157,10 @@ app.include_router(failure_intelligence_router)
 
 from factory.model_api import router as model_router
 app.include_router(model_router)
+
+from factory.requirement_review import router as requirement_review_router
+app.include_router(requirement_review_router)
+
+@app.get('/requirement-review', response_class=HTMLResponse)
+def requirement_review_page():
+    return (ROOT.parent/'docs'/'requirement_review.html').read_text(encoding='utf-8')
