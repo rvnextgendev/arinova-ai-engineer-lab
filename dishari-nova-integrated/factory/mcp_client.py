@@ -17,7 +17,7 @@ async def validate(path=None, root=None, task='', on_event=None, generated=False
         notify(name, "passed", ms=step["ms"], **details)
     def unpack(result):
         if result.isError:
-            raise RuntimeError("MCP tool returned an error")
+            raise RuntimeError("MCP tool returned an error: " + " ".join(str(c.text) for c in result.content if c.type == "text")[:300])
         data = getattr(result, "structuredContent", None)
         if data is None:
             data = json.loads(next(c.text for c in result.content if c.type == "text"))
@@ -31,7 +31,7 @@ async def validate(path=None, root=None, task='', on_event=None, generated=False
         from mcp.client.stdio import stdio_client
         async with asyncio.timeout(90):
             params = StdioServerParameters(command=sys.executable, args=["-m", "factory.orchestration"] + ([str(Path(root).resolve())] if root else []) + (["--generated"] if root and generated else []),
-                cwd=str(Path(__file__).resolve().parents[1]))
+                cwd=str(Path(__file__).resolve().parents[1]), env={"PATH": __import__("os").environ.get("PATH", "")})
             async with stdio_client(params) as (reader, writer):
                 async with ClientSession(reader, writer) as session:
                     t = time.monotonic()
@@ -68,7 +68,11 @@ async def validate(path=None, root=None, task='', on_event=None, generated=False
                     record("change_impact", t, result=result)
         evidence["status"] = "passed"
     except Exception as exc:
-        evidence["error"] = type(exc).__name__ + ": " + str(exc)[:300]
+        def describe(error):
+            if isinstance(error, BaseExceptionGroup):
+                return "; ".join(describe(child) for child in error.exceptions)
+            return type(error).__name__ + ": " + str(error)
+        evidence["error"] = describe(exc)[:600]
         notify(active, "failed", error=evidence["error"])
     evidence["elapsed_ms"] = round((time.monotonic()-started)*1000, 2)
     return evidence
