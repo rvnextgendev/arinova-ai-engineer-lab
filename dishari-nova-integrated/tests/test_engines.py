@@ -5,7 +5,7 @@ from factory.engines import DIRECT, AIDER
 
 def test_engine_selection():
     assert codegen.select_engine("auto", "local") == "direct"
-    assert codegen.select_engine("auto", "existing") == "openhands"
+    assert codegen.select_engine("auto", "existing") == "aider"
     assert codegen.select_engine("aider", "existing") == "aider"
     with pytest.raises(HTTPException):
         codegen.select_engine("direct", "existing")
