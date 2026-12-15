@@ -115,6 +115,53 @@ def snapshot(job):
     with LOCK:
         return {**job, "workspace_path": str(ROOT / job["id"]), "events": list(job["events"]), "elapsed_seconds": round(max(0, (job.get("finished_at") or time.time()) - job.get("started_at", time.time())), 1)}
 
+def archive(job):
+    """Read-only history; archived jobs cannot be delivered or resumed."""
+    if not re.fullmatch(r"[a-f0-9]{32}", job["id"]):
+        return
+    try:
+        data = snapshot(job)
+        folder = ROOT / "history"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / (job["id"] + ".json")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as f:
+            temp = Path(f.name)
+            json.dump(data, f)
+        try:
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Job history persistence failed")
+
+def archived(ident):
+    if not re.fullmatch(r"[a-f0-9]{32}", ident):
+        return None
+    try:
+        data = json.loads((ROOT / "history" / (ident + ".json")).read_text(encoding="utf-8"))
+        if data.get("id") != ident:
+            return None
+        if data.get("status") in {"running", "queued", "delivering", "pending"}:
+            data.update(status="interrupted", stage="interrupted")
+        data["archived"] = True
+        return data
+    except (OSError, ValueError):
+        return None
+
+@router.get("/jobs")
+def history():
+    with LOCK:
+        live = dict(JOBS)
+    records = {k: snapshot(v) for k,v in live.items()}
+    for path in sorted((ROOT / "history").glob("*.json"), key=lambda p:p.stat().st_mtime, reverse=True)[:200]:
+        if path.stem not in records:
+            data = archived(path.stem)
+            if data:
+                records[path.stem] = data
+    fields = ("id", "status", "stage", "started_at", "finished_at", "repository", "mode", "model", "engine", "approval_id", "archived")
+    return {"jobs": [{k:j.get(k) for k in fields} for j in sorted(records.values(), key=lambda j:j.get("started_at",0), reverse=True)[:200]]}
+
 def event(job, message, **extra):
     with LOCK:
         job["events"].append({"time": time.time(), "message": message, **extra})
@@ -404,6 +451,7 @@ def execute(job, requirement):
             job.update(status="cancelled" if job.get("cancel_requested") else "failed", stage="cancelled" if job.get("cancel_requested") else "failed", finished_at=time.time())
 
     finally:
+        archive(job)
         # Metrics must never change the execution or approval outcome.
         try:
             from factory.telemetry import emit
@@ -444,16 +492,18 @@ def start(req: Requirement):
             except Exception:
                 (ROOT/ident).rmdir()
                 raise
+        job["approval_id"] = req.approval_id
         JOBS[ident] = job
+    archive(job)
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
 
 @router.get("/jobs/{ident}")
 def status(ident: str):
     job = JOBS.get(ident)
-    if not job:
+    result = snapshot(job) if job else archived(ident)
+    if not result:
         raise HTTPException(404, "Unknown job")
-    result = snapshot(job)
     files = {}
     for p in (ROOT/ident).rglob("*"):
         if len(files) >= 40:
@@ -601,5 +651,7 @@ def deliver(ident: str, req: Delivery):
         event(job, "Delivery failed; inspect remote and local checkout before retry", error=str(exc))
         with LOCK:
             job["status"] = "delivery_failed"
+        archive(job)
         raise HTTPException(502, "Delivery failed; inspect job events") from exc
+    archive(job)
     return snapshot(job)
