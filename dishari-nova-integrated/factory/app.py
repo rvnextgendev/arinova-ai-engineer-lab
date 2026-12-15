@@ -164,3 +164,10 @@ app.include_router(requirement_review_router)
 @app.get('/requirement-review', response_class=HTMLResponse)
 def requirement_review_page():
     return (ROOT.parent/'docs'/'requirement_review.html').read_text(encoding='utf-8')
+
+from factory.execution_review import router as execution_review_router
+app.include_router(execution_review_router)
+
+@app.get('/execution-review', response_class=HTMLResponse)
+def execution_review_page():
+    return (ROOT.parent/'docs'/'execution_review.html').read_text(encoding='utf-8')
