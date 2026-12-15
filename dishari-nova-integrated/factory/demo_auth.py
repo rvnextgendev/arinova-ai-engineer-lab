@@ -1,0 +1,84 @@
+"""Local demo identity. Not a production or tenant authorization system."""
+import hashlib, hmac, os, secrets, sqlite3, time
+from pathlib import Path
+from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import JSONResponse, RedirectResponse, HTMLResponse
+from pydantic import BaseModel
+
+router = APIRouter(prefix="/api/demo-auth")
+ROLES = {
+ "admin": ["*"],
+ "manager": ["Overview","Engineering","Requirement Approval & Execution","Management","Quality & Delivery","Implementation Tracker","Application Showcase"],
+ "developer": ["Overview","Code Generation","GitHub Autonomy","Engineering Intelligence","Agent Studio","Skill Studio","Failure Studio","Execution Settings & Recovery","Application Showcase","AI Assistant","Non-AI App","Providers"],
+ "qa": ["Overview","Quality & Delivery","Implementation Tracker","Application Showcase"],
+ "devops": ["Overview","DevOps & Release Management","Providers","Enterprise Integrations"],
+ "management": ["Overview","Management","Quality & Delivery","Implementation Tracker"],
+ "release": ["Overview","DevOps & Release Management","Quality & Delivery"],
+}
+def enabled():
+    return os.getenv("DISHARI_DEMO_LOGIN") == "1"
+def digest(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000).hex()
+def db():
+    c=sqlite3.connect(os.getenv("DISHARI_DEMO_AUTH_DB","demo-auth.db"))
+    c.execute("CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL, salt BLOB NOT NULL, password_hash TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires REAL NOT NULL)")
+    return c
+def seed():
+    with db() as c:
+        for name in ROLES:
+            if not c.execute("SELECT 1 FROM users WHERE username=?",(name,)).fetchone():
+                salt=secrets.token_bytes(16)
+                c.execute("INSERT INTO users VALUES(?,?,?,?)",(name,name,salt,digest(name,salt)))
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+def identity(request):
+    token=request.cookies.get("nova_demo_session","")
+    if not token: return None
+    with db() as c:
+        row=c.execute("SELECT u.username,u.role FROM sessions s JOIN users u ON u.username=s.username WHERE s.token_hash=? AND s.expires>?",(token_hash(token),time.time())).fetchone()
+    return {"username":row[0],"role":row[1],"menus":ROLES.get(row[1],[])} if row else None
+def local(request):
+    return request.client and request.client.host in ("127.0.0.1","::1")
+def origin_ok(request):
+    return request.headers.get("origin")==str(request.base_url).rstrip("/")
+class Credentials(BaseModel):
+    username:str
+    password:str
+@router.post("/login")
+def login(request:Request, data:Credentials):
+    if not enabled() or not local(request) or not origin_ok(request): raise HTTPException(403)
+    seed()
+    with db() as c:
+        row=c.execute("SELECT salt,password_hash FROM users WHERE username=?",(data.username,)).fetchone()
+        if not row or not hmac.compare_digest(digest(data.password,row[0]),row[1]): raise HTTPException(401,"Invalid credentials")
+        token=secrets.token_urlsafe(32)
+        c.execute("DELETE FROM sessions WHERE expires<=?",(time.time(),))
+        c.execute("INSERT INTO sessions VALUES(?,?,?)",(token_hash(token),data.username,time.time()+28800))
+    response=JSONResponse({"ok":True})
+    response.set_cookie("nova_demo_session",token,httponly=True,samesite="strict",max_age=28800)
+    return response
+@router.get("/me")
+def me(request:Request):
+    if not enabled(): return {"enabled":False,"menus":["*"]}
+    user=identity(request)
+    if not user: raise HTTPException(401)
+    return {"enabled":True,**user}
+@router.post("/logout")
+def logout(request:Request):
+    if not local(request) or not origin_ok(request): raise HTTPException(403)
+    with db() as c: c.execute("DELETE FROM sessions WHERE token_hash=?",(token_hash(request.cookies.get("nova_demo_session","")),))
+    response=JSONResponse({"ok":True});response.delete_cookie("nova_demo_session");return response
+async def guard(request,call_next):
+    if not enabled(): return await call_next(request)
+    if not local(request): return JSONResponse({"detail":"Local demo only"},403)
+    path=request.url.path
+    if path in ("/login","/api/demo-auth/login"): return await call_next(request)
+    user=identity(request)
+    if not user:
+        return JSONResponse({"detail":"Login required"},401) if path.startswith("/api/") else RedirectResponse("/login",303)
+    # Admin retains the legacy workflows. Other roles are intentionally preview-only.
+    if user["role"]!="admin" and path not in ("/","/api/demo-auth/me","/api/demo-auth/logout"):
+        return JSONResponse({"detail":"Role preview: live operations require admin"},403)
+    return await call_next(request)
+LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>Dishari Nova Login</title><style>body{background:#0b1220;color:#e2e8f0;font:16px system-ui;max-width:440px;margin:10vh auto;padding:24px}input,button{display:block;width:100%;padding:12px;margin:12px 0;box-sizing:border-box}button{background:#087f79;color:white;border:0}</style><h1>Dishari Nova</h1><p>Local demonstration only. Username equals password. Accounts: admin, manager, developer, qa, devops, management, release.</p><form id=f><input id=u placeholder=Username autocomplete=username required><input id=p type=password placeholder=Password autocomplete=current-password required><button>Sign in</button></form><p id=msg role=alert></p><script>f.onsubmit=async e=>{e.preventDefault();try{let r=await fetch('/api/demo-auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});if(r.ok)location.href='/';else msg.textContent='Login failed'}catch(e){msg.textContent='Service unavailable'}};</script>"""
