@@ -171,3 +171,10 @@ app.include_router(execution_review_router)
 @app.get('/execution-review', response_class=HTMLResponse)
 def execution_review_page():
     return (ROOT.parent/'docs'/'execution_review.html').read_text(encoding='utf-8')
+
+from factory.demo_auth import router as demo_auth_router, guard as demo_auth_guard, LOGIN_HTML
+app.include_router(demo_auth_router)
+app.middleware("http")(demo_auth_guard)
+@app.get("/login", response_class=HTMLResponse)
+def demo_login_page():
+    return LOGIN_HTML
