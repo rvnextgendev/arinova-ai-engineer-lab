@@ -83,6 +83,7 @@ class Requirement(BaseModel):
     mode: str = 'local'
     repository: str = ''
     base_branch: str = 'main'
+    approval_id: str | None = None
     normalize_rtf: bool = False
     fallback: bool = True
     timeout_seconds: int = Field(default=600, ge=60, le=900)
@@ -193,7 +194,8 @@ def execute(job, requirement):
         if job.get("normalize_rtf"):
             from factory.rtf import normalize, generation_prompt
             event(job, "Normalizing requirement with Ollama")
-            spec = normalize(requirement, job["model"])
+            from factory.rtf import RTF
+            spec = RTF.model_validate(job['approved_rtf']) if job.get('approved_rtf') else normalize(requirement, job['model'])
             with LOCK:
                 job["rtf"] = spec.model_dump()
             if spec.clarifications:
@@ -416,6 +418,14 @@ def start(req: Requirement):
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
         job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf, "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
+        if req.approval_id or os.getenv("DISHARI_REQUIRE_APPROVAL") == "1":
+            from .requirement_review import consume
+            try:
+                job["approved_rtf"] = consume(req)
+                job["normalize_rtf"] = True
+            except Exception:
+                (ROOT/ident).rmdir()
+                raise
         JOBS[ident] = job
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()
     return snapshot(job)
