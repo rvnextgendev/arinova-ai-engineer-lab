@@ -62,7 +62,18 @@ def preflight(model, image, mode, engine, run=None, fetch=None):
             checks[name] = "passed" if run(args, capture_output=True, timeout=15).returncode == 0 else "failed"
         except (OSError, subprocess.TimeoutExpired):
             checks[name] = "failed"
-    command("docker", ["docker", "info"])
+    # Query only the server version: docker info can stall on Desktop plugins.
+    # Keep the daemon gate fail-closed and allow one bounded startup retry.
+    for attempt in range(2):
+        try:
+            result = run(["docker", "version", "--format", "{{.Server.Version}}"],
+                         capture_output=True, timeout=30)
+            if result.returncode == 0 and result.stdout.strip():
+                checks["docker"] = "passed"
+                break
+            checks["docker"] = "failed"
+        except (OSError, subprocess.TimeoutExpired):
+            checks["docker"] = "failed"
     command("worker_image", ["docker", "image", "inspect", image])
     if mode != "local":
         command("github_auth", ["gh", "auth", "status"])
