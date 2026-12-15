@@ -30,7 +30,12 @@ def inventory(root, generated=False):
             if len(paths) > LIMIT:
                 break
     else:
-        raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], timeout=10)
+        # Git must never inherit the MCP protocol stdin or write to its stdout.
+        raw = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, check=True, timeout=10,
+        ).stdout
         paths = sorted(set(raw.decode("utf-8", errors="replace").split("\0")))
     candidates = [p for p in paths if Path(p).suffix.lower() in EXT and not any(x in Path(p).parts for x in ("node_modules", "bin", "obj", ".venv", "generated"))]
     files, edges, skipped = [], [], []
