@@ -1,7 +1,7 @@
 name: Dishari Nova CI
 on:
   push:
-    branches: [feature/dishari-nova-integrated, feature/nova-sprint1-foundation]
+    branches: [feature/dishari-nova-integrated, feature/nova-sprint1-foundation, integration/nova-v07]
   workflow_dispatch:
   pull_request:
     paths: ['dishari-nova-integrated/**', 'dishari-nova-ui/**']
