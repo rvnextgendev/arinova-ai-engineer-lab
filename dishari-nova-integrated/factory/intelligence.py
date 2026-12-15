@@ -31,7 +31,7 @@ def inventory(root, generated=False):
                 break
     else:
         raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"], timeout=10)
-        paths = sorted(set(raw.decode("utf-8", errors="replace").split("\\0")))
+        paths = sorted(set(raw.decode("utf-8", errors="replace").split("\0")))
     candidates = [p for p in paths if Path(p).suffix.lower() in EXT and not any(x in Path(p).parts for x in ("node_modules", "bin", "obj", ".venv", "generated"))]
     files, edges, skipped = [], [], []
     for name in candidates[:LIMIT]:
