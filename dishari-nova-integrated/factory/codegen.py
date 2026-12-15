@@ -276,6 +276,14 @@ def execute(job, requirement):
             feedback: str
             passed: bool
 
+        def checkpoint(phase):
+            if os.getenv("DISHARI_CHECKPOINTS") != "1":
+                return
+            from .checkpoints import save
+            record = save(ROOT/job["id"], job, phase)
+            evidence.setdefault("checkpoints", []).append(record)
+            event(job, "Workspace checkpoint saved", checkpoint=record["id"], phase=phase, validated=record["validated"])
+
         def generation(state: State):
             prompt = requirement + ("\nFix evaluation failures: " + state["feedback"] if state["feedback"] else "")
             current = job.get("active_engine", job["engine"])
@@ -296,10 +304,19 @@ def execute(job, requirement):
                     event(job,"Execution engine selected",engine=engine,attempt=state["attempt"]+1)
                     job["engine_attempts"] += 1
                     event(job, "Skill guidance submitted to engine", engine=engine, skills=[item["name"] for item in evidence["skills"]])
-                    generate(job,prompt)
+                    if evidence.get("checkpoints"):
+                        from .checkpoints import handoff
+                        attempt_prompt = prompt + handoff(evidence["checkpoints"][-1])
+                    else:
+                        attempt_prompt = prompt
+                    generate(job,attempt_prompt)
+                    checkpoint("generation_completed")
                     return {}
                 except (RuntimeError, subprocess.TimeoutExpired) as exc:
                     event(job,"Generation engine failed",engine=engine,error=str(exc))
+                    if job.get("cancel_requested"):
+                        raise
+                    checkpoint("generation_failed")
             raise RuntimeError("Generation failed; compatible engines exhausted")
 
         def evaluation(state: State):
@@ -324,6 +341,7 @@ def execute(job, requirement):
                 evidence["acceptance"]["status"] = "passed" if passed else "failed"
                 event(job,"Independent acceptance evaluated",passed=passed)
             evidence["validation"] = "passed" if passed else "failed"
+            checkpoint("evaluation_passed" if passed else "evaluation_failed")
             evidence["evaluation_attempts"] = state["attempt"] + 1
             if not passed and state["attempt"] >= (3 if job.get("engine") == "direct" else 2):
                 raise RuntimeError("Compilation or unit tests failed after bounded repair attempts")
