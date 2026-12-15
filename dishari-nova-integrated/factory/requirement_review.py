@@ -1,0 +1,90 @@
+"""Persistent local requirement review. Approval binds the exact job configuration."""
+import os, sqlite3, json, uuid, time
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+from .rtf import RTF, normalize
+from .review import authorize
+from .governance import enforce
+
+router = APIRouter(prefix="/api/requirement-review")
+
+def db():
+    path = Path(os.getenv("DISHARI_APPROVAL_DB", "requirement-approvals.db"))
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, config TEXT NOT NULL, spec TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS audit (id TEXT, version INTEGER, action TEXT, at REAL)")
+    return c
+
+def canonical(req):
+    return json.dumps(req.model_dump(exclude={"approval_id"}), sort_keys=True)
+
+def auth(request):
+    authorize(request)
+    if request.method != "GET" and (request.headers.get("origin") != str(request.base_url).rstrip("/") or request.headers.get("X-Requirement-Review") != "1"):
+        raise HTTPException(403, "Same-origin review required")
+
+@router.post("/draft")
+def draft(request: Request, config: dict):
+    auth(request)
+    from .codegen import Requirement, MODEL, validate_target
+    req = Requirement.model_validate(config)
+    validate_target(req)
+    req.normalize_rtf = True
+    req.model = req.model or MODEL
+    if req.model == "auto":
+        from .model_intelligence import choose_model, installed_models
+        req.model = choose_model(MODEL, installed_models())
+    enforce(req.requirements, "input")
+    spec = normalize(req.requirements, req.model)
+    enforce(spec.model_dump_json(), "output")
+    ident = uuid.uuid4().hex
+    with db() as c:
+        c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (ident, canonical(req), spec.model_dump_json(), 1, "pending"))
+        c.execute("INSERT INTO audit VALUES (?,?,?,?)", (ident, 1, "draft", time.time()))
+    return read(ident)
+
+def read(ident):
+    with db() as c:
+        row = c.execute("SELECT config,spec,version,state FROM drafts WHERE id=?", (ident,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Unknown draft")
+        audit = c.execute("SELECT version,action,at FROM audit WHERE id=? ORDER BY rowid", (ident,)).fetchall()
+    return {"id":ident,"config":json.loads(row[0]),"spec":json.loads(row[1]),"version":row[2],"state":row[3],"audit":audit}
+
+@router.get("/{ident}")
+def get(ident: str, request: Request):
+    auth(request)
+    return read(ident)
+
+class Decision(BaseModel):
+    version: int
+    spec: RTF
+    approve: bool = False
+
+@router.post("/{ident}/decision")
+def decision(ident: str, body: Decision, request: Request):
+    auth(request)
+    enforce(body.spec.model_dump_json(), "output")
+    if body.approve and body.spec.clarifications:
+        raise HTTPException(409, "Resolve clarifications before approval")
+    with db() as c:
+        state = "approved" if body.approve else "pending"
+        result = c.execute("UPDATE drafts SET spec=?,version=version+1,state=? WHERE id=? AND version=? AND state IN ('pending','approved')", (body.spec.model_dump_json(),state,ident,body.version))
+        if result.rowcount != 1:
+            raise HTTPException(409, "Draft changed or already consumed")
+        c.execute("INSERT INTO audit VALUES (?,?,?,?)",(ident,body.version+1,state,time.time()))
+    return read(ident)
+
+def consume(req):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT config,spec,version,state FROM drafts WHERE id=?", (req.approval_id,)).fetchone()
+        if not row or row[3] != "approved" or row[0] != canonical(req):
+            raise HTTPException(409, "Exact approved requirement and configuration required")
+        spec = RTF.model_validate_json(row[1])
+        if spec.clarifications:
+            raise HTTPException(409, "Unresolved clarifications")
+        c.execute("UPDATE drafts SET state='consumed' WHERE id=?", (req.approval_id,))
+        c.execute("INSERT INTO audit VALUES (?,?,?,?)",(req.approval_id,row[2],"consumed",time.time()))
+        return spec.model_dump()
