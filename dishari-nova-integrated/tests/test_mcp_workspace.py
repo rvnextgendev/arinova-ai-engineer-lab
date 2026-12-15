@@ -9,6 +9,7 @@ def test_mcp_target_workspace(tmp_path):
     subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
     events = []
     result = asyncio.run(validate(root=tmp_path, task="employee search", on_event=lambda name, status, details: events.append((name, status, details))))
+    assert result["status"] == "passed", result
     assert [(name, status) for name, status, _ in events] == [(name, status) for name in ("initialize", "tools/list", "repository_inventory", "change_impact") for status in ("running", "passed")]
     assert all(details["ms"] >= 0 for _, status, details in events if status == "passed")
     assert result["status"] == "passed", result
