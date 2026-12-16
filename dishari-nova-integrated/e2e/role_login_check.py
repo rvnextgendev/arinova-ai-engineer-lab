@@ -22,11 +22,69 @@ with sync_playwright() as p:
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(base)
     expect(page).to_have_url(base+"/login")
+    # Hold a real invalid-credentials request so the pending state is observable
+    # regardless of provider speed. Continue it to the actual auth endpoint.
+    login_url = base+"/api/demo-auth/login"
+    pending = []
+    def hold_login(route):
+        pending.append(route)
+    page.route(login_url, hold_login)
+    page.get_by_label("Username", exact=True).fill("manager")
+    page.get_by_label("Password", exact=True).fill("wrong-password")
+    button = page.locator("#signIn")
+    with page.expect_request(login_url):
+        button.click()
+    expect(button).to_be_disabled()
+    expect(button).to_have_attribute("data-state", "loading")
+    expect(button.locator(".spinner")).to_be_visible()
+    expect(page.locator("#signInLabel")).to_have_text("Signing in…")
+    expect(page.locator("#f")).to_have_attribute("aria-busy", "true")
+    # requestSubmit simulates a second submit event, independent of disabled-button protection.
+    page.locator("#f").evaluate("(form) => form.requestSubmit()")
+    for _ in range(40):
+        if pending:
+            break
+        page.wait_for_timeout(50)
+    assert len(pending) == 1
+    pending[0].continue_()
+    expect(page.locator("#msg")).to_contain_text("Incorrect username or password")
+    expect(button).to_be_enabled()
+    expect(button.locator(".spinner")).to_be_hidden()
+    expect(page.locator("#f")).to_have_attribute("aria-busy", "false")
+    expect(page).to_have_url(base+"/login")
+    assert page.request.get(base+"/api/demo-auth/me").status == 401
+    assert len(pending) == 1
+    page.unroute(login_url, hold_login)
+    # Simulate a disconnected request without changing backend authentication.
+    def disconnect(route):
+        route.abort()
+    page.route(login_url, disconnect)
+    page.get_by_label("Password", exact=True).fill("manager")
+    button.click()
+    expect(page.locator("#msg")).to_contain_text("Factory service unavailable")
+    expect(button).to_be_enabled()
+    page.unroute(login_url, disconnect)
     for role in (*roles, "admin"):
         page.get_by_label("Username", exact=True).fill(role)
         page.get_by_label("Password", exact=True).fill(role)
-        page.get_by_role("button", name="Sign in").click()
+        if role == "manager":
+            # Observe the transient success state even when navigation is quick.
+            page.evaluate("""() => {
+                sessionStorage.removeItem('test-login-success');
+                const button = document.querySelector('#signIn');
+                new MutationObserver(() => {
+                    if (button.dataset.state === 'success' &&
+                        document.querySelector('#signInLabel').textContent === 'Signed in') {
+                        sessionStorage.setItem('test-login-success', 'yes');
+                    }
+                }).observe(button, {attributes: true, attributeFilter: ['data-state']});
+            }""")
+            page.get_by_label("Password", exact=True).press("Enter")
+        else:
+            page.get_by_role("button", name="Sign in").click()
         expect(page.locator("#demoIdentity")).to_contain_text(role+" · "+role)
+        if role == "manager":
+            assert page.evaluate("sessionStorage.getItem('test-login-success')") == "yes"
         expect(page.locator("#nav")).to_be_visible()
         me = page.request.get(base+"/api/demo-auth/me").json()
         visible = set(page.locator("#nav button:visible").all_text_contents())
