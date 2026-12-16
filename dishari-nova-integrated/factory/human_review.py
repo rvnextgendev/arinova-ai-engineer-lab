@@ -1,0 +1,567 @@
+"""Local, opt-in human review. Immutable revisions; existing workflows remain independent.
+
+The demo role identity is deliberately required. This is not production tenant RBAC.
+"""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import sqlite3
+import threading
+import time
+import uuid
+import zipfile
+from contextlib import contextmanager, nullcontext
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field, ConfigDict
+from . import demo_auth, codegen, governance
+from .review import authorize
+
+router = APIRouter()
+ROOT = Path(__file__).resolve().parents[1]
+MENU = "Human Control Center"
+STAGES = {"developer": "developer", "qa": "qa", "security": "admin",
+          "devops": "devops", "release": "release"}
+NEXT = {"qa": "security", "security": "devops", "devops": "release", "release": "approved"}
+DRAFT_GATES = {"requirement","architecture","budget"}
+TASKS = {"requirement": "manager", "architecture": "manager", "budget": "manager",
+         "security": "admin", "incident": "devops", "learning": "admin", "release": "release"}
+ALLOWED = {".py", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".cfg", ".ini"}
+MAX_FILES = 80
+MAX_FILE = 100_000
+MAX_BYTES = 2_000_000
+ID = re.compile(r"[a-f0-9]{32}")
+PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}")
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1,10)), *(f"lpt{i}" for i in range(1,10))}
+
+
+def db_path():
+    return Path(os.getenv("DISHARI_HUMAN_REVIEW_DB", str(codegen.ROOT/"human-review.db")))
+
+
+@contextmanager
+def tx():
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path, timeout=10) as c:
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY, job_id TEXT UNIQUE, data TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS revisions (case_id TEXT, number INTEGER, files TEXT, digest TEXT, editor TEXT, at REAL, PRIMARY KEY(case_id,number))")
+        c.execute("CREATE TABLE IF NOT EXISTS gates (job_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0)")
+        c.execute("BEGIN IMMEDIATE")
+        yield c
+
+
+def auth(request, mutate=False):
+    authorize(request)
+    if not demo_auth.enabled() or not demo_auth.local(request):
+        raise HTTPException(403, "Human review requires local role login")
+    user = getattr(request.state, "demo_identity", None)
+    if not user or user["role"] not in demo_auth.ROLES:
+        raise HTTPException(401, "Sign in with an assigned role")
+    if mutate and (not demo_auth.origin_ok(request) or request.headers.get("X-Nova-Human-Review") != "1"):
+        raise HTTPException(403, "Same-origin Human Control Center request required")
+    return user
+
+
+def ensure(condition, message, status=409):
+    if not condition:
+        raise HTTPException(status, message)
+
+
+def get(c, ident):
+    ensure(ID.fullmatch(ident), "Unknown review", 404)
+    row = c.execute("SELECT data FROM cases WHERE id=?", (ident,)).fetchone()
+    ensure(row, "Unknown review", 404)
+    return json.loads(row[0])
+
+
+def put(c, case):
+    c.execute("UPDATE cases SET data=? WHERE id=?", (json.dumps(case), case["id"]))
+
+
+def append(case, actor, action, comment=""):
+    case["version"] += 1
+    case["updated"] = time.time()
+    case["audit"].append({"at": case["updated"], "actor": actor["username"], "role": actor["role"],
+                          "action": action, "comment": comment, "revision": case.get("revision")})
+
+
+def stage(case, state):
+    case["state"] = state
+    case["owner"] = STAGES.get(state, "")
+    case["due"] = time.time()+case["sla_hours"]*3600 if case["owner"] else None
+
+
+def check_version(case, version):
+    ensure(version == case["version"], "Review changed; refresh before acting")
+
+
+def can_read(case, user):
+    return case["kind"] == "code" or user["role"] in {"admin", "management", case["assigned"]}
+
+
+def can_source(case, user):
+    return case["kind"] == "code" and user["role"] in {"admin", "developer", "qa"}
+
+
+def require_actor(case, user):
+    ensure(case["owner"] == user["role"], "Decision reserved for the assigned role", 403)
+
+
+def summary(case):
+    keys = ("id","kind","title","job_id","state","owner","assigned","version","revision","created","updated",
+            "due","sla_hours","escalated","validation_job","evidence_ref","priority","learning_candidate","draft_id")
+    result = {k:case.get(k) for k in keys}
+    result["overdue"] = bool(case.get("due") and time.time() > case["due"] and case["state"] not in {"resolved","returned","approved"})
+    return result
+
+
+def read_revision(c, case, number):
+    row = c.execute("SELECT files,digest,editor,at FROM revisions WHERE case_id=? AND number=?", (case["id"],number)).fetchone()
+    ensure(row, "Revision not found",404)
+    return {"number":number,"files":json.loads(row["files"]),"digest":row["digest"],"editor":row["editor"],"at":row["at"]}
+
+
+def file_digest(files):
+    # Canonical review digest, independent of OS path sort ordering. Delivery uses a separate harness digest.
+    h = hashlib.sha256()
+    for name, text in sorted(files.items()):
+        h.update(name.encode()+b"\0"+hashlib.sha256(text.encode("utf-8")).digest())
+    return h.hexdigest()
+
+
+def checked_files(files, allow_empty=False):
+    ensure(isinstance(files,dict) and len(files)<=MAX_FILES and (allow_empty or files), "Expected bounded text source files",422)
+    paths=set()
+    total=0
+    for name,text in files.items():
+        parts=name.split("/")
+        ensure(len(name)<=200 and all(PART.fullmatch(p) and p not in {".",".."} and not p.endswith(".")
+               and p.split(".")[0].lower() not in RESERVED and p.lower() not in {"__pycache__","node_modules","venv"} for p in parts)
+               and PurePosixPath(name).suffix.lower() in ALLOWED and not any(s in name.lower() for s in ("secret","credential","password","token")),
+               "Unsafe or unsupported source path",422)
+        folded=name.casefold()
+        ensure(folded not in paths and not any(folded.startswith(p+"/") or p.startswith(folded+"/") for p in paths),
+               "Colliding source paths",422)
+        paths.add(folded)
+        ensure(isinstance(text,str) and "\x00" not in text,"Only UTF-8 text source is supported",422)
+        try: size=len(text.encode("utf-8"))
+        except UnicodeError: raise HTTPException(422,"Invalid UTF-8 source")
+        total+=size
+        ensure(size<=MAX_FILE and total<=MAX_BYTES,"Revision exceeds text size limits",413)
+    return files
+
+
+def snapshot_files(ident):
+    root=codegen.ROOT/ident
+    ensure(root.is_dir() and not root.is_symlink() and root.resolve().parent==codegen.ROOT.resolve(), "Job workspace is unavailable",409)
+    # Validate all visible source paths. Do not follow symlinks or include hidden files.
+    try: inventory=codegen.harness.inventory(root)
+    except (OSError,RuntimeError) as e: raise HTTPException(409,"Unsafe or unreadable workspace inventory") from e
+    files={}
+    for name in inventory:
+        path=root/name
+        ensure(path.resolve().is_relative_to(root.resolve()) and path.suffix.lower() in ALLOWED,
+               "Unsupported workspace file; use external review",409)
+        ensure(path.stat().st_size<=MAX_FILE and len(files)<MAX_FILES,"Workspace exceeds review limit",413)
+        try: files[name]=path.read_bytes().decode("utf-8")
+        except (UnicodeError,OSError): raise HTTPException(409,"Workspace is not a readable text snapshot")
+    return checked_files(files,allow_empty=True)
+
+
+def revision(c, case, files, actor):
+    number=case["revision"]+1
+    digest=file_digest(files)
+    c.execute("INSERT INTO revisions VALUES (?,?,?,?,?,?)",(case["id"],number,json.dumps(files),digest,actor["username"],time.time()))
+    case["revision"]=number
+    case["digest"]=digest
+    case["validation"]=None
+    case["validation_job"]=None
+
+
+def base_case(kind,title,assigned,actor,hours,ref,priority):
+    now=time.time()
+    return {"id":uuid.uuid4().hex,"kind":kind,"title":title,"assigned":assigned,"owner":assigned,
+            "created":now,"updated":now,"sla_hours":hours,"due":now+hours*3600,"priority":priority,
+            "version":0,"state":"pending","revision":None,"job_id":None,"evidence_ref":ref,"audit":[],"escalated":False}
+
+
+def insert(c,case):
+    c.execute("INSERT INTO cases VALUES (?,?,?)",(case["id"],case.get("job_id"),json.dumps(case)))
+
+
+def draft_digest(config,spec):
+    return hashlib.sha256(json.dumps([config,spec],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def require_draft_gates(ident,config,spec):
+    """Optional pre-generation gates bind to the approved config + spec, not mutable notes."""
+    path=db_path()
+    if not path.exists():
+        return
+    try:
+        with sqlite3.connect(path,timeout=5) as c:
+            cases=[json.loads(row[0]) for row in c.execute("SELECT data FROM cases WHERE job_id IS NULL")]
+    except sqlite3.Error as e:
+        raise HTTPException(503,"Human review registry unavailable") from e
+    bound=[x for x in cases if x.get("draft_id")==ident]
+    digest=draft_digest(config,spec)
+    for kind in {x["kind"] for x in bound}:
+        relevant=[x for x in bound if x["kind"]==kind and x.get("draft_digest")==digest]
+        latest=max(relevant,key=lambda x:x["created"],default=None)
+        ensure(latest and latest["state"]=="resolved","Human "+kind+" gate requires approval of the exact current draft")
+
+
+def gate_status(job):
+    """Display-only state for the legacy monitor; the server still enforces delivery."""
+    path=db_path()
+    if not path.exists():
+        return "blocked" if (job.get("human_review_id") or job.get("human_review_enrolled")) else None
+    try:
+        with sqlite3.connect(path,timeout=5) as c:
+            row=c.execute("SELECT allowed,digest FROM gates WHERE job_id=?",(job["id"],)).fetchone()
+        if row:
+            return "approved" if row[0] and job.get("human_review_id") and row[1]==job.get("digest") else "blocked"
+    except sqlite3.Error:
+        return "blocked" if (job.get("human_review_id") or job.get("human_review_enrolled")) else None
+    return "blocked" if (job.get("human_review_id") or job.get("human_review_enrolled")) else None
+
+
+def delivery_guard(job):
+    """Called inside codegen.LOCK. No DB is created for legacy delivery.
+    An opted-in original is never delivered; only exact gated child revision may pass.
+    """
+    ensure(not job.get("human_review_enrolled"),"Original job enrolled in human review; only an approved revision may deliver")
+    path=db_path()
+    if not path.exists():
+        ensure(not job.get("human_review_id"),"Human review evidence unavailable")
+        return
+    try:
+        with sqlite3.connect(path,timeout=5) as c:
+            row=c.execute("SELECT allowed,digest FROM gates WHERE job_id=?",(job["id"],)).fetchone()
+    except sqlite3.Error as e:
+        raise HTTPException(503,"Human review gate unavailable; delivery blocked") from e
+    if row:
+        ensure(row[0] and job.get("human_review_id") and row[1]==job.get("digest"),"Human review gates not satisfied")
+    elif job.get("human_review_id"):
+        raise HTTPException(409,"Human review approval missing")
+
+
+class Strict(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+class OpenCode(Strict):
+    job_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    title: str = Field(min_length=1,max_length=150)
+    comment: str = Field(min_length=3,max_length=1000)
+    sla_hours: int = Field(default=24,ge=1,le=168)
+class OpenTask(Strict):
+    kind: str
+    title: str = Field(min_length=1,max_length=150)
+    evidence: str = Field(min_length=3,max_length=1000)
+    evidence_ref: str = Field(default="",max_length=200)
+    priority: str = "medium"
+    bind_draft: bool = False
+    sla_hours: int = Field(default=24,ge=1,le=168)
+class Edit(Strict):
+    version: int
+    files: dict[str,str]
+    comment: str = Field(min_length=3,max_length=1000)
+class Decision(Strict):
+    version: int
+    action: str
+    comment: str = Field(min_length=3,max_length=1000)
+class Learning(Strict):
+    version:int
+    category:str
+    comment:str=Field(min_length=3,max_length=1000)
+
+
+@router.get("/human-review",response_class=HTMLResponse)
+def page(request:Request):
+    auth(request)
+    return HTMLResponse((ROOT/"docs"/"Human_Control_Center.html").read_text(encoding="utf-8"))
+
+
+@router.get("/api/human-review")
+def listing(request:Request):
+    user=auth(request)
+    with tx() as c:
+        cases=[json.loads(r[0]) for r in c.execute("SELECT data FROM cases")]
+    items=[summary(x) for x in cases if can_read(x,user)]
+    return {"role":user["role"],"username":user["username"],"cases":sorted(items,key=lambda x:x["updated"],reverse=True),
+            "task_roles":TASKS,"code_gates":STAGES,"scope":"Local review workflow; external operational tasks are evidence/decision records only."}
+
+
+@router.get("/api/human-review/{ident}")
+def detail(ident:str,request:Request):
+    user=auth(request)
+    with tx() as c:
+        case=get(c,ident)
+        ensure(can_read(case,user),"Review not assigned to this role",403)
+        result={**summary(case),"audit":case["audit"],"description":case["description"],
+                "validation":case.get("validation"),"can_decide":case["owner"]==user["role"],
+                "can_edit":case["kind"]=="code" and case["state"]=="developer" and user["role"]=="developer"}
+        if can_source(case,user):
+            current=read_revision(c,case,case["revision"])
+            original=read_revision(c,case,0)
+            result.update(files=current["files"],original=original["files"],digest=current["digest"],
+                          revisions=[dict(r) for r in c.execute("SELECT number,digest,editor,at FROM revisions WHERE case_id=? ORDER BY number",(ident,))])
+        if case.get("validation_job") and case["state"]=="approved":
+            result["delivery_ready"]=True
+            child=codegen.JOBS.get(case["validation_job"]) or codegen.archived(case["validation_job"])
+            if child:
+                result["delivery_status"]=child["status"]
+                result["delivery_ready"]=child["status"]=="passed" and not child.get("archived")
+        return result
+
+
+@router.post("/api/human-review/code",status_code=201)
+def open_code(body:OpenCode,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="admin","Only admin enrolls a job in the controlled review",403)
+    with codegen.LOCK:
+        job=codegen.JOBS.get(body.job_id) or codegen.archived(body.job_id)
+        ensure(job and job["status"] in {"failed","passed","cancelled"},"Select a finished undelivered job")
+        ensure(job.get("mode") in {"local","new"} and not job.get("human_review_id"),
+               "This pilot supports new/local Python projects only")
+        ensure(job.get("approval_id"),"A consumed approved requirement is required")
+        from .requirement_review import read
+        approved=read(job["approval_id"])
+        ensure(approved["state"]=="consumed" and approved["spec"]==job.get("approved_rtf"),
+               "Original approval evidence missing or changed")
+        files=snapshot_files(body.job_id)
+        if job["status"]=="passed":
+            ensure(codegen.source_digest(codegen.ROOT/body.job_id)==job.get("digest"),"Original source changed after evaluation")
+        case=base_case("code",body.title,"developer",user,body.sla_hours,body.job_id,"high")
+        case.update(job_id=body.job_id,state="developer",revision=-1,description=body.comment,config=approved["config"],
+                    approval_id=job["approval_id"],original_acceptance=job.get("harness",{}).get("acceptance",{}).get("status"),
+                    learning_candidate=None)
+        with tx() as c:
+            ensure(not c.execute("SELECT 1 FROM cases WHERE job_id=?",(body.job_id,)).fetchone(),"Job already enrolled")
+            revision(c,case,files,user)
+            append(case,user,"Original job enrolled; original delivery blocked",body.comment)
+            insert(c,case)
+            c.execute("INSERT INTO gates VALUES (?,?,?,?,0)",(body.job_id,case["id"],0,case["digest"]))
+        job["human_review_enrolled"]=case["id"]
+    if not job.get("archived"):
+        codegen.archive(job)
+    return summary(case)
+
+
+@router.post("/api/human-review/task",status_code=201)
+def open_task(body:OpenTask,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="admin","Only admin creates operational review tasks",403)
+    ensure(body.kind in TASKS and body.priority in {"low","medium","high","critical"},"Unknown task kind or priority",422)
+    case=base_case(body.kind,body.title,TASKS[body.kind],user,body.sla_hours,body.evidence_ref,body.priority)
+    case["description"]=body.evidence
+    # Serialize enrollment against codegen.start/consume, so a bound task cannot
+    # claim to gate a job which already consumed the draft.
+    with (codegen.LOCK if body.bind_draft else nullcontext()):
+        if body.bind_draft:
+            ensure(body.kind in DRAFT_GATES and ID.fullmatch(body.evidence_ref),"Use a requirement, architecture or budget task with a valid draft ID",422)
+            from .requirement_review import read
+            draft=read(body.evidence_ref)
+            ensure(draft["state"] in {"pending","approved"},"Only unconsumed drafts can receive a gate")
+            case["draft_id"]=draft["id"]
+            case["draft_digest"]=draft_digest(draft["config"],draft["spec"])
+        append(case,user,"Assigned exact-draft generation gate" if body.bind_draft else "Assigned operational decision task")
+        with tx() as c: insert(c,case)
+    return summary(case)
+
+
+@router.post("/api/human-review/{ident}/edit")
+def edit(ident:str,body:Edit,request:Request):
+    user=auth(request,True)
+    checked_files(body.files)
+    with tx() as c:
+        case=get(c,ident);check_version(case,body.version);require_actor(case,user)
+        ensure(case["kind"]=="code" and case["state"]=="developer","Developer revision not editable")
+        ensure(user["role"]=="developer","Developer role required",403)
+        if file_digest(body.files)==case["digest"]:
+            raise HTTPException(409,"No source changes to save")
+        revision(c,case,body.files,user)
+        case["last_editor"]=user["username"]
+        stage(case,"developer")
+        append(case,user,"Saved immutable revision; previous validation invalidated",body.comment)
+        put(c,case)
+    return summary(case)
+
+
+@router.get("/api/human-review/{ident}/export")
+def export(ident:str,request:Request):
+    user=auth(request)
+    with tx() as c:
+        case=get(c,ident);ensure(can_source(case,user),"Source export forbidden",403)
+        files=read_revision(c,case,case["revision"])["files"]
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
+        for name,text in files.items(): z.writestr(name,text.encode())
+    buf.seek(0)
+    return StreamingResponse(buf,media_type="application/zip",
+                             headers={"Content-Disposition":f'attachment; filename="nova-review-{ident}-r{case["revision"]}.zip"'})
+
+
+def run_validation(case,job,files,actor):
+    checks={"syntax_and_unit_tests":"pending","independent_acceptance":"pending","security_heuristics":"pending","source_integrity":"pending"}
+    error=None
+    try:
+        from .v04_harness import acceptance
+        from .governance import inspect_text
+        findings={name:inspect_text(text,"output")["findings"] for name,text in files.items() if not inspect_text(text,"output")["allowed"]}
+        checks["security_heuristics"]="failed" if findings else "passed"
+        checks["findings"]=findings
+        ensure(not findings,"Potential security findings; correct source before validation")
+        requirement=case["config"]["requirements"]
+        script,contract=acceptance(job["repository"],requirement)
+        checks["acceptance_contract"]=contract
+        if case.get("original_acceptance") not in {None,"not_configured"}:
+            ensure(script,"Original independent acceptance contract is unavailable")
+        checks["independent_acceptance"]="pending" if script else "not_configured"
+        checks["syntax_and_unit_tests"]="passed" if codegen.run_container(job,"evaluate",codegen.CHECK,[],"none")==0 else "failed"
+        ensure(checks["syntax_and_unit_tests"]=="passed","Compilation or discoverable unit tests failed")
+        if script:
+            checks["independent_acceptance"]="passed" if codegen.run_container(job,"acceptance",script,[],"none")==0 else "failed"
+            ensure(checks["independent_acceptance"]=="passed","Independent acceptance failed")
+        checks["source_integrity"]="passed" if snapshot_files(job["id"])==files else "failed"
+        ensure(checks["source_integrity"]=="passed","Reviewed source changed during validation")
+        job["digest"]=codegen.source_digest(codegen.ROOT/job["id"])
+        codegen.event(job,"Compilation and generated unit tests passed")
+    except Exception as exc:
+        error=str(exc.detail if isinstance(exc,HTTPException) else exc)[:500]
+        codegen.event(job,"Human revision validation failed",error=error)
+    finally:
+        with codegen.LOCK:
+            job.update(status="failed" if error else "passed",stage="failed" if error else "passed",
+                       finished_at=time.time(),harness={"validation":"failed" if error else "passed",
+                       "acceptance":{"status":checks["independent_acceptance"]},"human_review":checks})
+        codegen.archive(job)
+        try:
+            from .telemetry import emit
+            emit("evaluation","human_revision",job["status"],(time.time()-job["started_at"])*1000,job["id"])
+        except Exception: pass
+        with tx() as c:
+            current=get(c,case["id"])
+            if current["state"]=="validating" and current["validation_job"]==job["id"]:
+                current["validation"]={**checks,"error":error,"digest":case["digest"],"revision":case["revision"],
+                                       "job_id":job["id"],"delivery_digest":job.get("digest"),"finished_at":time.time()}
+                stage(current,"developer" if error else "qa")
+                if not error:
+                    c.execute("UPDATE gates SET digest=? WHERE job_id=? AND case_id=? AND revision=?",
+                              (job["digest"],job["id"],case["id"],case["revision"]))
+                append(current,{"username":"validation-worker","role":"system"},"Validation failed" if error else "Validation passed; awaiting QA",error or "")
+                put(c,current)
+
+
+@router.post("/api/human-review/{ident}/validate",status_code=202)
+def validate(ident:str,body:Decision,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="developer" and body.action=="validate","Developer validation required",403)
+    with codegen.LOCK:
+        ensure(not any(j["status"] in {"running","delivering"} for j in codegen.JOBS.values()),"Another local job is active")
+        with tx() as c:
+            case=get(c,ident);check_version(case,body.version);require_actor(case,user)
+            ensure(case["kind"]=="code" and case["state"]=="developer","Revision not ready")
+            files=read_revision(c,case,case["revision"])["files"]
+            checked_files(files)
+            job_id=uuid.uuid4().hex
+            root=codegen.ROOT/job_id
+            root.mkdir(parents=True)
+            try:
+                for name,text in files.items():
+                    path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text.encode("utf-8"))
+                cfg=case["config"]
+                job={"id":job_id,"human_review_id":ident,"human_revision":case["revision"],"status":"running","stage":"queued",
+                     "started_at":time.time(),"live_log":"","events":[],"mode":cfg["mode"],"repository":cfg.get("repository",""),
+                     "base_branch":cfg.get("base_branch","main"),"model":cfg.get("model") or "human-review",
+                     "engine":"human-review","approval_id":case["approval_id"],"timeout_seconds":90,"engine_attempts":0}
+                stage(case,"validating");case["validation_job"]=job_id;case["validation"]=None
+                case["last_editor"]=user["username"]
+                append(case,user,"Submitted exact revision for isolated validation",body.comment)
+                put(c,case)
+                c.execute("INSERT INTO gates VALUES (?,?,?,?,0)",(job_id,ident,case["revision"],case["digest"]))
+            except Exception:
+                import shutil
+                shutil.rmtree(root,ignore_errors=True)
+                raise
+        codegen.JOBS[job_id]=job
+    codegen.archive(job)
+    threading.Thread(target=run_validation,args=(case,job,files,user),daemon=True).start()
+    return summary(case)
+
+
+@router.post("/api/human-review/{ident}/decision")
+def decision(ident:str,body:Decision,request:Request):
+    user=auth(request,True)
+    with tx() as c:
+        case=get(c,ident);check_version(case,body.version)
+        if body.action=="escalate":
+            ensure(user["role"]=="admin" and case.get("owner"),"Only admin may escalate open tasks",403)
+            case["escalated"]=True
+            append(case,user,"Escalated (local audit; no external notification)",body.comment)
+        elif body.action=="reopen":
+            ensure(user["role"]=="admin" and case["state"]=="approved","Only admin can reopen an approved archived revision",403)
+            child_id=case.get("validation_job")
+            archived=codegen.archived(child_id) if child_id and child_id not in codegen.JOBS else None
+            ensure(archived and archived["status"]=="passed","Only an undelivered archived passing revision can be reopened")
+            c.execute("UPDATE gates SET allowed=0 WHERE job_id=?",(child_id,))
+            stage(case,"developer");case["validation"]=None
+            append(case,user,"Reopened saved revision after restart; fresh validation and approvals required",body.comment)
+        elif body.action=="recover":
+            ensure(user["role"]=="admin" and case["state"]=="validating","Only interrupted validation can be recovered",403)
+            running=codegen.JOBS.get(case.get("validation_job"))
+            ensure(not running or running["status"] not in {"running","delivering"},"Validation is still active")
+            stage(case,"developer");case["validation"]=None
+            append(case,user,"Returned interrupted validation to developer",body.comment)
+        else:
+            require_actor(case,user)
+            ensure(body.action in {"approve","return"},"Unsupported decision",422)
+            if case["kind"]!="code":
+                ensure(case["state"]=="pending","Task already decided")
+                case["state"]="resolved" if body.action=="approve" else "returned"
+                case["owner"]="";case["due"]=None
+                append(case,user,"Draft gate decision recorded" if case.get("draft_id") else "Operational decision recorded (does not execute an external action)",body.comment)
+            else:
+                ensure(case["state"] in NEXT,"No review decision available at this stage")
+                if body.action=="return":
+                    stage(case,"developer");case["validation"]=None
+                    append(case,user,"Returned for developer correction and revalidation",body.comment)
+                else:
+                    evidence=case.get("validation") or {}
+                    ensure(evidence.get("digest")==case["digest"] and evidence.get("revision")==case["revision"]
+                           and not evidence.get("error") and evidence.get("source_integrity")=="passed",
+                           "Exact passing validation required")
+                    ensure(user["username"]!=case.get("last_editor"),"Reviewer must differ from developer",403)
+                    previous=case["state"]
+                    stage(case,NEXT[previous])
+                    append(case,user,"Approved "+previous+" review",body.comment)
+                    if case["state"]=="approved":
+                        changed=c.execute("UPDATE gates SET allowed=1 WHERE job_id=? AND case_id=? AND revision=? AND digest=?",
+                                          (case["validation_job"],ident,case["revision"],evidence["delivery_digest"]))
+                        ensure(changed.rowcount==1,"Validation delivery gate unavailable")
+        put(c,case)
+    return summary(case)
+
+
+@router.post("/api/human-review/{ident}/learning")
+def propose_learning(ident:str,body:Learning,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="admin","Learning reviewer required",403)
+    ensure(os.getenv("DISHARI_LEARNING_V06")=="1","Enable existing Learning Studio pilot first")
+    from .learning_v06 import RULES
+    from .learning_api_v06 import store
+    ensure(body.category in RULES,"Choose a supported skill mapping",422)
+    with tx() as c:
+        case=get(c,ident);check_version(case,body.version)
+        ensure(case["kind"]=="code" and case["state"]=="approved" and case["revision"]>0 and not case.get("learning_candidate"),
+               "Approved changed revision and no existing candidate required")
+        try: candidate=store().propose(body.category)
+        except ValueError as e: raise HTTPException(409,str(e)) from e
+        case["learning_candidate"]=candidate
+        append(case,user,"Created learning candidate "+str(candidate)+"; separate existing skill approval required",body.comment)
+        put(c,case)
+    return {"candidate":candidate,"review":summary(case),"published":False}

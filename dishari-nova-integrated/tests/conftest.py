@@ -11,5 +11,6 @@ def isolated_demo_flags(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DISHARI_COST_DB", str(tmp_path/"cost.db"))
     monkeypatch.setenv("DISHARI_EVENTS_DB", str(tmp_path/"events.db"))
+    monkeypatch.setenv("DISHARI_HUMAN_REVIEW_DB", str(tmp_path/"human-review.db"))
     monkeypatch.delenv("DISHARI_MONITORING", raising=False)
     monkeypatch.delenv("DISHARI_COST_TRACKING", raising=False)

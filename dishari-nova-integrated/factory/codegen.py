@@ -660,6 +660,10 @@ def status(ident: str):
             continue
     result["files"] = files
     result["file_count"] = len(files)
+    from .human_review import gate_status
+    review_gate = gate_status(result)
+    if review_gate is not None:
+        result["human_review_delivery"] = review_gate
     return result
 
 
@@ -751,6 +755,9 @@ def deliver(ident: str, req: Delivery):
             raise HTTPException(404, "Unknown job")
         if not req.approve or job["status"] != "passed":
             raise HTTPException(409, "Passing evaluation and explicit approval required")
+        # Only opted-in jobs/revisions acquire a human gate. Legacy delivery is unchanged.
+        from .human_review import delivery_guard
+        delivery_guard(job)
         if job["mode"] == "local":
             validate_target(Requirement(requirements="Publish reviewed source", mode="new", repository=req.repository))
             job.update(mode="new", repository=req.repository)

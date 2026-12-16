@@ -201,3 +201,6 @@ app.include_router(mission_control_router)
 
 from factory.model_routing_api import router as model_routing_router
 app.include_router(model_routing_router)
+
+from factory.human_review import router as human_review_router
+app.include_router(human_review_router)

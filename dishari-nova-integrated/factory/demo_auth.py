@@ -1,5 +1,5 @@
 """Local demo identity. Not a production or tenant authorization system."""
-import hashlib, hmac, os, secrets, sqlite3, time, threading
+import hashlib, hmac, os, secrets, sqlite3, time, threading, re
 from collections import deque
 _attempts = deque()
 _attempt_lock = threading.Lock()
@@ -31,6 +31,7 @@ OBSERVABILITY_SCOPES = {
 }
 for role in OBSERVABILITY_SCOPES:
     ROLES[role].append(OBSERVABILITY_MENU)
+    ROLES[role].append("Human Control Center")
 
 def observability_scopes(role):
     return OBSERVABILITY_SCOPES.get(role, ())
@@ -117,7 +118,11 @@ async def guard(request,call_next):
             "/observability-intelligence", "/telemetry-architecture", "/api/cost-intelligence/role-summary"
         )
         read_health = request.method == "GET" and "health" in scopes and path == "/api/cost-intelligence/role-health"
-        if not (legacy_preview or read_observability or read_health):
+        # Separate authenticated review router enforces role, version, stage and action.
+        human_review = (path == "/human-review" and request.method == "GET") or (
+            re.fullmatch(r"/api/human-review(?:/[a-f0-9]{32}(?:/(?:edit|validate|decision|export|learning))?|/(?:code|task))?",path)
+            and request.method in {"GET","POST"})
+        if not (legacy_preview or read_observability or read_health or human_review):
             return JSONResponse({"detail":"This operation requires admin authorization"},403)
     response=await call_next(request)
     response.headers["Cache-Control"]="no-store"
@@ -180,7 +185,7 @@ button{touch-action:manipulation}
 <div class="demo">
   <p><strong>Local demonstration only</strong> — username equals password.</p>
   <p>Accounts: admin, manager, developer, qa, devops, management, release.</p>
-  <p>Admin runs live workflows; other roles have scoped read-only observability and workflow previews.</p>
+  <p>Admin runs legacy live workflows; other roles have scoped observability and live assigned Human Control Center reviews.</p>
 </div>
 </main>
 <script>

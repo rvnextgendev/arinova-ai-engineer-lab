@@ -96,6 +96,8 @@ def consume(req, include_routing=False):
         spec = RTF.model_validate_json(row[1])
         if spec.clarifications:
             raise HTTPException(409, "Unresolved clarifications")
+        from .human_review import require_draft_gates
+        require_draft_gates(req.approval_id,json.loads(row[0]),json.loads(row[1]))
         c.execute("UPDATE drafts SET state='consumed' WHERE id=?", (req.approval_id,))
         c.execute("INSERT INTO audit VALUES (?,?,?,?)",(req.approval_id,row[2],"consumed",time.time()))
         route = c.execute("SELECT route FROM draft_model_routes WHERE id=?",(req.approval_id,)).fetchone() if include_routing else None

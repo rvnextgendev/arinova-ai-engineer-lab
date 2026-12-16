@@ -97,7 +97,7 @@ with sync_playwright() as p:
             if expected is not None:
                 assert visible == expected, (role,name,visible,expected)
             else:
-                assert len(visible)==21, (name,visible)
+                assert len(visible)==22, (name,visible)
         page.get_by_role("button",name="Mission Control",exact=True).click()
         visible = visible_studios()
         search = page.get_by_label("Search authorized studios",exact=True)
@@ -229,6 +229,21 @@ with sync_playwright() as p:
             page.reload()
             expect(page.get_by_role("button",name="Mission Control",exact=True)).to_have_attribute("aria-pressed","true")
             expect(page.get_by_role("button",name="Unpin Observability & Cost Intelligence",exact=True)).to_be_visible()
+        page.get_by_role("button",name="Human Control Center",exact=True).click()
+        human=page.frame_locator("#humanReviewFrame")
+        expect(human.get_by_role("heading",name="Human Control Center",exact=True)).to_be_visible()
+        expect(human.locator("#identity")).to_contain_text(role+" · "+role)
+        if role=="admin":
+            expect(human.locator("#adminCreate")).to_be_visible()
+            human.locator("#adminCreate summary").click()
+            human.locator("#kind").select_option("budget")
+            human.locator("#title").fill("CI budget review decision")
+            human.locator("#description").fill("Disposable browser validation task")
+            human.locator("#create").click()
+            expect(human.locator("#caseTitle")).to_have_text("CI budget review decision")
+            expect(human.locator("#caseState")).to_have_text("pending")
+        else:
+            expect(human.locator("#adminCreate")).to_be_hidden()
         # Shared education view must not replace the active dashboard or
         # extend a role's authorization to live job/cost APIs.
         page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
