@@ -14,6 +14,7 @@ def db():
     c = sqlite3.connect(path)
     c.execute("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, config TEXT NOT NULL, spec TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS audit (id TEXT, version INTEGER, action TEXT, at REAL)")
+    c.execute("CREATE TABLE IF NOT EXISTS draft_model_routes (id TEXT PRIMARY KEY, route TEXT NOT NULL)")
     return c
 
 def canonical(req):
@@ -32,9 +33,13 @@ def draft(request: Request, config: dict):
     validate_target(req)
     req.normalize_rtf = True
     req.model = req.model or MODEL
+    model_route = None
     if req.model == "auto":
-        from .model_intelligence import choose_model, installed_models
-        req.model = choose_model(MODEL, installed_models())
+        from .model_routing import resolve
+        try:
+            req.model, model_route = resolve(req.requirements, MODEL, req.fallback)
+        except Exception as exc:
+            raise HTTPException(503, "No eligible local model for the routing policy") from exc
     enforce(req.requirements, "input")
     ident = uuid.uuid4().hex
     from .cost_intelligence import correlate
@@ -44,6 +49,8 @@ def draft(request: Request, config: dict):
     with db() as c:
         c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (ident, canonical(req), spec.model_dump_json(), 1, "pending"))
         c.execute("INSERT INTO audit VALUES (?,?,?,?)", (ident, 1, "draft", time.time()))
+        if model_route:
+            c.execute("INSERT INTO draft_model_routes VALUES (?,?)",(ident,json.dumps(model_route)))
     return read(ident)
 
 def read(ident):
@@ -52,7 +59,9 @@ def read(ident):
         if not row:
             raise HTTPException(404, "Unknown draft")
         audit = c.execute("SELECT version,action,at FROM audit WHERE id=? ORDER BY rowid", (ident,)).fetchall()
-    return {"id":ident,"config":json.loads(row[0]),"spec":json.loads(row[1]),"version":row[2],"state":row[3],"audit":audit}
+        route = c.execute("SELECT route FROM draft_model_routes WHERE id=?",(ident,)).fetchone()
+    return {"id":ident,"config":json.loads(row[0]),"spec":json.loads(row[1]),"version":row[2],"state":row[3],"audit":audit,
+            "model_route":json.loads(route[0]) if route else None}
 
 @router.get("/{ident}")
 def get(ident: str, request: Request):
@@ -78,7 +87,7 @@ def decision(ident: str, body: Decision, request: Request):
         c.execute("INSERT INTO audit VALUES (?,?,?,?)",(ident,body.version+1,state,time.time()))
     return read(ident)
 
-def consume(req):
+def consume(req, include_routing=False):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT config,spec,version,state FROM drafts WHERE id=?", (req.approval_id,)).fetchone()
@@ -89,4 +98,5 @@ def consume(req):
             raise HTTPException(409, "Unresolved clarifications")
         c.execute("UPDATE drafts SET state='consumed' WHERE id=?", (req.approval_id,))
         c.execute("INSERT INTO audit VALUES (?,?,?,?)",(req.approval_id,row[2],"consumed",time.time()))
-        return spec.model_dump()
+        route = c.execute("SELECT route FROM draft_model_routes WHERE id=?",(req.approval_id,)).fetchone() if include_routing else None
+        return (spec.model_dump(),json.loads(route[0]) if route else None) if include_routing else spec.model_dump()

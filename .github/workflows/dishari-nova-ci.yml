@@ -100,7 +100,7 @@ jobs:
           temp=$(mktemp -d)
           export DISHARI_REVIEW_MODE=1 DISHARI_E2E_DISPOSABLE=1 DISHARI_DEMO_LOGIN=0
           export DISHARI_COST_DB="$temp/cost.db" DISHARI_EVENTS_DB="$temp/events.db"
-          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs" DISHARI_APPROVAL_DB="$temp/approvals.db"
+          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs" DISHARI_APPROVAL_DB="$temp/approvals.db" DISHARI_ROUTING_DB="$temp/routing.db"
           python -m uvicorn factory.app:app --host 127.0.0.1 --port 8795 > "$temp/factory.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -115,7 +115,7 @@ jobs:
           export DISHARI_REVIEW_MODE=1 DISHARI_DEMO_LOGIN=1 DISHARI_E2E_DISPOSABLE=1
           export DISHARI_DEMO_AUTH_DB="$temp/auth.db"
           export DISHARI_COST_DB="$temp/cost.db" DISHARI_EVENTS_DB="$temp/events.db"
-          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs" DISHARI_APPROVAL_DB="$temp/approvals.db"
+          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs" DISHARI_APPROVAL_DB="$temp/approvals.db" DISHARI_ROUTING_DB="$temp/routing.db"
           python -m e2e.seed_mission_control
           export DISHARI_E2E_MISSION_FIXTURE=1
           python -m uvicorn factory.app:app --host 127.0.0.1 --port 8796 > "$temp/factory.log" 2>&1 &

@@ -254,6 +254,33 @@ def generate(job, requirement):
         except Exception:
             pass
 
+def apply_model_switch(job, reason):
+    """Switch only to a model in the already authorized immutable route."""
+    if not job.get("fallback") or not job.get("model_route") or not reason:
+        return
+    if job.get("cancel_requested") or job["engine_attempts"] >= job["max_engine_attempts"]:
+        return
+    from .model_routing import next_model, installed_models
+    route = job["model_route"]
+    if reason not in route["switch_on"] or job.get("model_switches",0) >= route["max_switches"]:
+        return
+    try:
+        candidate = next_model(route,job["model"],job.get("model_switches",0),reason,installed_models())
+    except Exception:
+        event(job,"Model switch unavailable; Ollama discovery failed",model_routing=True,reason=reason)
+        return
+    if candidate is None:
+        event(job,"Model switch unavailable; authorized candidates exhausted or not installed",model_routing=True,reason=reason)
+        return
+    with LOCK:
+        previous=job["model"]
+        job["model"]=candidate
+        job["model_switches"]=job.get("model_switches",0)+1
+    event(job,"Model switched",model_routing=True,from_model=previous,to_model=candidate,
+          reason=reason,policy_version=route["policy_version"],switch_number=job["model_switches"])
+    return True
+
+
 def execute(job, requirement):
     from .cost_intelligence import correlate
     with correlate(job_id=job["id"], approval_id=job.get("approval_id")):
@@ -269,6 +296,11 @@ def _execute(job, requirement):
         evidence["mcp"] = {"status": mcp_status, "steps": [], "enabled": mcp_enabled}
         event(job, "MCP: " + mcp_status.upper(), mcp=True, status=mcp_status, reason="Post-generation workspace analysis" if mcp_enabled and job["mode"] != "existing" else "Session setting")
         event(job, "Harness started")
+        if job.get("model_route"):
+            route = job["model_route"]
+            event(job,"Automatic model selected",model_routing=True,model=job["model"],
+                  rule=route["rule"],tier=route["tier"],policy_version=route["policy_version"],
+                  eligible_models=route["eligible_models"],reason="approved policy snapshot" if job.get("approval_id") else "active policy snapshot")
         job["stage"] = "preflight"
         preflight_start = time.monotonic()
         evidence["preflight"] = harness.preflight(job["model"], IMAGE, job["mode"], job["engine"])
@@ -391,16 +423,23 @@ def _execute(job, requirement):
             candidates = policy.order(current, job["mode"], job["fallback"])
             if state["feedback"]:
                 candidates = candidates[1:] + candidates[:1]
-            for engine in candidates:
+            switch_reason = "validation_failed" if state["attempt"] > 0 and not state["passed"] else None
+            index = 0
+            while index < len(candidates):
+                engine = candidates[index]
+                index += 1
                 if job.get("cancel_requested"):
                     raise RuntimeError("Job cancelled")
                 if job["engine_attempts"] >= job["max_engine_attempts"]:
                     raise RuntimeError("Generation attempt budget exhausted")
                 image = policy.image(engine, IMAGE)
+                generation_attempted = False
                 try:
                     if subprocess.run(["docker","image","inspect",image],capture_output=True,timeout=20).returncode:
                         event(job,"Fallback engine unavailable",engine=engine)
                         continue
+                    apply_model_switch(job,switch_reason)
+                    switch_reason = None
                     job["active_engine"] = engine
                     event(job,"Execution engine selected",engine=engine,attempt=state["attempt"]+1)
                     job["engine_attempts"] += 1
@@ -410,6 +449,7 @@ def _execute(job, requirement):
                         attempt_prompt = prompt + handoff(evidence["checkpoints"][-1])
                     else:
                         attempt_prompt = prompt
+                    generation_attempted = True
                     generate(job,attempt_prompt)
                     checkpoint("generation_completed")
                     return {}
@@ -418,6 +458,11 @@ def _execute(job, requirement):
                     if job.get("cancel_requested"):
                         raise
                     checkpoint("generation_failed")
+                    # Retry the same compatible engine with the authorized next
+                    # model, before falling back to a different engine image.
+                    if generation_attempted and apply_model_switch(job,"generation_failed"):
+                        candidates.insert(index,engine)
+                    switch_reason = None
             raise RuntimeError("Generation failed; compatible engines exhausted")
 
         def evaluation(state: State):
@@ -524,10 +569,11 @@ def start(req: Requirement):
     validate_target(req)
     engine = select_engine(req.engine, req.mode)
     selected = req.model or MODEL
+    model_route = None
     if selected == "auto":
-        from .model_intelligence import installed_models, choose_model
+        from .model_routing import resolve
         try:
-            selected = choose_model(MODEL, installed_models())
+            selected, model_route = resolve(req.requirements, MODEL, req.fallback)
         except Exception as exc:
             raise HTTPException(503, "No eligible local model available") from exc
     if selected not in models()["models"]:
@@ -541,12 +587,16 @@ def start(req: Requirement):
         if req.approval_id or os.getenv("DISHARI_REQUIRE_APPROVAL") == "1":
             from .requirement_review import consume
             try:
-                job["approved_rtf"] = consume(req)
+                job["approved_rtf"], model_route = consume(req,include_routing=True)
                 job["normalize_rtf"] = True
             except Exception:
                 (ROOT/ident).rmdir()
                 raise
         job["approval_id"] = req.approval_id
+        if model_route:
+            job["model_route"] = model_route
+            job["initial_model"] = selected
+            job["model_switches"] = 0
         JOBS[ident] = job
     archive(job)
     threading.Thread(target=execute, args=(job, req.requirements), daemon=True).start()

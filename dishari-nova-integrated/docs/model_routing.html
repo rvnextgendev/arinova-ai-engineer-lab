@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Model Routing Policies</title>
+<style>
+*{box-sizing:border-box}body{font:14px system-ui;background:#f3f6fa;color:#17283b;margin:0;padding:20px;line-height:1.5}main{max-width:1160px;margin:auto}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:17px;margin:0 0 8px}p{margin:6px 0 14px;color:#54677a}
+section{background:white;border:1px solid #d9e3ec;border-radius:12px;padding:18px;margin:14px 0}
+label{display:block;font-weight:600}input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #b8c9d7;border-radius:6px;padding:8px;width:100%;margin:4px 0 8px}input[type=checkbox]{width:auto;margin-right:6px}
+button{font:600 13px system-ui;background:#087f79;color:white;border:1px solid #087f79;padding:9px 14px;border-radius:7px;cursor:pointer}button.secondary{background:white;color:#29465c;border-color:#b8c9d7}button:disabled{opacity:.55;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #087f79;outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rule{border:1px solid #d9e3ec;border-radius:9px;padding:12px;margin:10px 0;background:#f8fafc}
+.rule-head{display:flex;align-items:center;gap:8px}.rule-head strong{flex:1}.rule-head button{padding:5px 8px}
+.badge{display:inline-block;background:#d7efe9;color:#12645d;border-radius:20px;padding:3px 10px;font-size:12px}.warning{color:#92400e;background:#fff3d6}
+.route-step{border:1px solid #c6d9e5;border-left:4px solid #087f79;border-radius:8px;padding:12px;margin:10px 0;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f5fa;border-radius:8px;padding:12px;max-height:320px;overflow:auto}
+#notice{min-height:22px;color:#12645d}#notice.error{color:#b42318}small{color:#54677a}
+@media(max-width:650px){body{padding:10px}section{padding:12px}.rule-head{flex-wrap:wrap}}
+</style></head><body><main>
+<h1>Model Routing Policy Studio</h1><p>Choose the right local model for the task. Configure a bounded, explicitly authorized fallback chain; inspect the real execution history.</p>
+<section><div class="actions"><h2 style="margin:0">Active policy</h2><span id="version" class="badge">Loading…</span></div>
+<div class="grid">
+<div><label><input type="checkbox" id="enabled">Enable adaptive routing for model = auto</label><small>Explicit model selections and disabled policies retain existing behavior.</small></div>
+<label>Maximum model switches per job<input id="switches" type="number" min="0" max="4" value="1"></label>
+<div><label>Switch on</label><label><input id="generation" type="checkbox">Generation failure</label><label><input id="validation" type="checkbox">Validation failure</label></div>
+</div>
+<div class="actions"><button class="secondary" id="discover">Discover installed models</button><small id="installed" role="status">Not checked</small></div><p>Rules are evaluated in order. Match any literal keyword; the last enabled rule must be the default. Score and tier describe the configured category, not a measured intelligence score.</p>
+<div id="rules"></div><div class="actions"><button class="secondary" id="add">Add rule</button><button id="save">Save and activate policy</button><button class="secondary" id="reload">Reload active policy</button></div>
+<p id="notice" role="status"></p>
+<label>Policy version history<select id="history"></select></label><button class="secondary" id="restore">Load previous version into editor</button>
+<small>Saving a restored policy creates a new revision. Existing drafts keep their original routing snapshot.</small>
+</section>
+<section><h2>Preview model selection and switching</h2><p>The preview discovers installed Ollama models and evaluates the editor configuration. It does not execute code or call an LLM.</p>
+<label>Requirement<textarea id="task" rows="3">Create a Python calculator with add, subtract, multiply and divide.</textarea></label>
+<div class="actions"><button id="preview">Preview routing</button><label style="font-weight:400"><input id="fallback" type="checkbox" checked>Allow fallback</label></div>
+<div id="previewResult" aria-live="polite"></div>
+</section>
+<section><h2>Actual job routing evidence</h2><p>Choose an existing job to see its original model, selected policy version, current model, and recorded switching events. No simulated events are added to job history.</p>
+<label>Job history<select id="jobs"><option value="">Select a job</option></select></label><div class="actions"><button class="secondary" id="refreshJobs">Refresh jobs</button><button id="readJob">View routing evidence</button></div>
+<div id="jobResult" aria-live="polite"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let version=0,rules=[],ready=false,busy=false,previewData=null;
+const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e};
+const show=(where,text,cls)=>{where.replaceChildren(node('p',text,cls))};
+async function api(path,body){const r=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json','X-Model-Routing':'1'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail||data));return data;}
+function notice(msg,error=false){$('notice').textContent=msg;$('notice').className=error?'error':''}
+function updateRule(i,key,value){rules[i][key]=value;previewData=null;$('previewResult').replaceChildren();}
+function field(parent,label,value,onchange,type='text'){const l=node('label',label),input=node('input');input.type=type;input.value=value;input.setAttribute('aria-label',label);input.oninput=()=>onchange(input.value);l.append(input);parent.append(l);return input}
+function action(parent,label,fn,disable=false){const b=node('button',label,'secondary');b.disabled=disable;b.onclick=fn;parent.append(b)}
+function drawRules(){
+ const parent=$('rules');parent.replaceChildren();
+ rules.forEach((r,i)=>{
+  const isDefault=i===rules.length-1, box=node('div',undefined,'rule'),head=node('div',undefined,'rule-head');head.append(node('strong',isDefault?'Default rule':'Rule '+(i+1)));
+  action(head,'Move up',()=>{[rules[i-1],rules[i]]=[rules[i],rules[i-1]];drawRules()},i===0||isDefault);
+  action(head,'Move down',()=>{[rules[i+1],rules[i]]=[rules[i],rules[i+1]];drawRules()},i>=rules.length-2);
+  action(head,'Remove',()=>{rules.splice(i,1);drawRules()},isDefault);box.append(head);
+  const g=node('div',undefined,'grid');field(g,'Rule name',r.name,v=>updateRule(i,'name',v));
+  const l=node('label','Tier'),sel=node('select');['instant','medium','high'].forEach(v=>sel.add(new Option(v,v)));sel.value=r.tier;sel.onchange=()=>updateRule(i,'tier',sel.value);l.append(sel);g.append(l);
+  const score=field(g,'Complexity score',r.score,v=>updateRule(i,'score',Number(v)),'number');score.min=0;score.max=100;
+  const keys=field(g,'Keywords (comma separated)',r.keywords.join(', '),v=>updateRule(i,'keywords',v.split(',').map(s=>s.trim()).filter(Boolean)));keys.disabled=isDefault;
+  field(g,'Ordered local models (comma separated)',r.models.join(', '),v=>updateRule(i,'models',v.split(',').map(s=>s.trim()).filter(Boolean)));
+  const state=node('label','Enabled'),check=node('input');check.type='checkbox';check.checked=r.enabled;check.disabled=isDefault;check.onchange=()=>updateRule(i,'enabled',check.checked);state.prepend(check);g.append(state);box.append(g);parent.append(box);
+ });previewData=null;$('previewResult').replaceChildren();
+}
+function edit(p){$('enabled').checked=p.enabled;$('switches').value=p.max_switches;$('generation').checked=p.switch_on.includes('generation_failed');$('validation').checked=p.switch_on.includes('validation_failed');rules=p.rules;drawRules()}
+function policy(){return {enabled:$('enabled').checked,max_switches:Number($('switches').value),switch_on:[$('generation').checked?'generation_failed':null,$('validation').checked?'validation_failed':null].filter(Boolean),rules}}
+function load(data){version=data.version;$('version').textContent='Version '+version+(data.policy.enabled?' · active':' · disabled');edit(data.policy);$('history').replaceChildren(new Option('Default (v0)','0'),...data.history.map(x=>new Option('v'+x.version+' · '+new Date(x.created_at*1000).toLocaleString()+' · '+x.actor,x.version)));ready=true}
+async function reload(){try{load(await api('/api/model-routing/policy'));notice('Active policy loaded.')}catch(e){notice(e.message,true)}}
+$('reload').onclick=reload;
+$('add').onclick=()=>{if(!ready||rules.length>=24)return;rules.splice(rules.length-1,0,{name:'New rule '+Date.now(),enabled:true,keywords:['task'],tier:'medium',score:50,models:['llama3.2:3b']});drawRules()};
+$('save').onclick=async()=>{if(!ready||busy||!confirm('Approve this version for future automatic model selections?'))return;busy=true;$('save').disabled=true;try{load(await api('/api/model-routing/policy',{expected_version:version,policy:policy()}));notice('Saved policy version '+version+'. Applies to future auto selections only.')}catch(e){notice(e.message,true)}finally{busy=false;$('save').disabled=false}};
+$('restore').onclick=async()=>{if(!ready)return;try{const data=await api('/api/model-routing/policy/'+encodeURIComponent($('history').value));edit(data.policy);notice('Previous version loaded into editor. Save to activate a new revision.')}catch(e){notice(e.message,true)}};
+function routeCard(parent,title,detail){const d=node('div',undefined,'route-step');d.append(node('strong',title),node('p',detail));parent.append(d)}
+function renderPreview(d){const p=$('previewResult');p.replaceChildren();const r=d.route;p.append(node('p','Simulation only · '+(d.policy_enabled?'Policy enabled':'Policy disabled (would not apply at runtime)')+' · installed: '+d.installed.join(', ')));
+ routeCard(p,'1. Matched rule: '+r.rule,r.tier+' · configured score '+r.score);
+ routeCard(p,'2. Initial model: '+r.selected_model,'Eligible ordered candidates: '+r.eligible_models.join(' → '));
+ for(const reason of ['generation_failed','validation_failed']){
+  const candidate=r.switch_on.includes(reason)&&r.max_switches?r.eligible_models[1]:null;
+  routeCard(p,reason.replace('_',' ')+' → '+(candidate||'No model switch authorized'),candidate?'If the job has remaining attempts, switch to '+candidate+'; retain all validation and approval gates.':'Current policy, availability or fallback settings prevent an automatic switch.');
+ }
+ p.append(node('p','Maximum switches: '+r.max_switches+' · actual execution remains subject to job attempt limits.'));
+}
+$('preview').onclick=async()=>{if(!ready)return;$('preview').disabled=true;show($('previewResult'),'Checking installed models…');try{previewData=await api('/api/model-routing/preview',{requirement:$('task').value,policy:policy(),fallback:$('fallback').checked});renderPreview(previewData)}catch(e){show($('previewResult'),e.message,'warning')}finally{$('preview').disabled=false}};
+async function jobs(){try{const d=await api('/api/codegen/jobs');const old=$('jobs').value;const options=d.jobs.map(j=>new Option((j.repository||'Local job')+' · '+j.status+' · '+j.id,j.id));$('jobs').replaceChildren(new Option('Select a job',''),...options);let last='';try{last=sessionStorage.getItem('novaLastJob')||''}catch(e){}$('jobs').value=old||last;if($('jobs').value)readJob()}catch(e){if(request===jobRequest){liveJob=false;show($('jobResult'),e.message,'warning')}}}
+let jobRequest=0,liveJob=false;
+async function readJob(){const request=++jobRequest;const id=$('jobs').value;if(!id){liveJob=false;show($('jobResult'),'Choose a job.');return}try{const d=await api('/api/model-routing/jobs/'+encodeURIComponent(id));if(request!==jobRequest)return;liveJob=!d.archived&&['running','queued','pending','delivering'].includes(d.status);const p=$('jobResult');p.replaceChildren();p.append(node('p',d.status+' · '+(d.archived?'archived · ':'')+'current model: '+d.model+' · switches: '+d.switches));
+ if(!d.route){p.append(node('p','No adaptive routing policy was recorded for this job.'));return}
+ routeCard(p,'Policy v'+d.route.policy_version+' · '+d.route.rule,'Initial: '+d.route.selected_model+' · authorized models: '+d.route.eligible_models.join(' → '));
+ d.events.forEach(e=>routeCard(p,e.message,e.from_model?e.from_model+' → '+e.to_model+' · '+e.reason:new Date(e.time*1000).toLocaleTimeString()+' · '+(e.reason||e.model||'')));
+ if(!d.events.length)p.append(node('p','No routing events recorded yet.'));
+ }catch(e){if(request===jobRequest){liveJob=false;show($('jobResult'),e.message,'warning')}}}
+$('discover').onclick=async()=>{$('discover').disabled=true;$('installed').textContent='Checking Ollama…';try{const data=await api('/api/model-intelligence');$('installed').textContent=data.installed.length?data.installed.join(', '):'No installed models reported'}catch(e){$('installed').textContent=e.message}finally{$('discover').disabled=false}};
+$('refreshJobs').onclick=jobs;$('readJob').onclick=readJob;$('jobs').onchange=readJob;setInterval(()=>{if(liveJob&&!document.hidden&&(!window.frameElement||window.frameElement.getBoundingClientRect().height>0))readJob()},5000);reload();jobs();
+</script></body></html>

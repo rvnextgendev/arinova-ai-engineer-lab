@@ -198,3 +198,6 @@ app.include_router(cost_intelligence_router)
 
 from factory.mission_control import router as mission_control_router
 app.include_router(mission_control_router)
+
+from factory.model_routing_api import router as model_routing_router
+app.include_router(model_routing_router)

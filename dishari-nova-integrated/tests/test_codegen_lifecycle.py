@@ -150,3 +150,34 @@ def test_worker_live_output(env, monkeypatch):
         t.join(10)
     assert result == [0]
     assert j["container"] is None
+
+
+@pytest.mark.parametrize("trigger",["generation_failed","validation_failed"])
+def test_policy_switch_executes_second_model(env,monkeypatch,trigger):
+    from factory import model_routing as routing
+    first,second="llama3.2:3b","qwen2.5-coder:7b"
+    p=routing.default_policy()
+    p.rules[-1].models=[first,second]
+    route=routing.plan("make app",p,[first,second],7)
+    j=job("local")
+    j.update(model_route=route,model_switches=0,fallback=True,max_engine_attempts=2,engine="direct")
+    calls=[]
+    monkeypatch.setattr(routing,"installed_models",lambda:[first,second])
+    monkeypatch.setattr(c.harness,"preflight",lambda *args:{"docker":"passed"})
+    monkeypatch.setattr(c.v04,"acceptance",lambda *args:(None,None))
+    monkeypatch.setattr(c.subprocess,"run",lambda *args,**kwargs:subprocess.CompletedProcess(args,0))
+    def worker(j,phase,script,args,network):
+        if phase=="generate":
+            calls.append(args[0])
+            (c.ROOT/j["id"]/"app.py").write_text("x=1")
+            if trigger=="generation_failed" and len(calls)==1:
+                return 1
+        if phase=="evaluate" and trigger=="validation_failed" and len(calls)==1:
+            return 1
+        return 0
+    monkeypatch.setattr(c,"run_container",worker)
+    c.execute(j,"make app")
+    assert j["status"]=="passed",j["events"]
+    assert calls==[first,second]
+    assert j["engine_attempts"]==2 and j["model_switches"]==1
+    assert any(e.get("reason")==trigger and e.get("to_model")==second for e in j["events"])

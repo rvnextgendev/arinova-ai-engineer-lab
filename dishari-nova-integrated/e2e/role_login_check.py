@@ -97,7 +97,7 @@ with sync_playwright() as p:
             if expected is not None:
                 assert visible == expected, (role,name,visible,expected)
             else:
-                assert len(visible)==20, (name,visible)
+                assert len(visible)==21, (name,visible)
         page.get_by_role("button",name="Mission Control",exact=True).click()
         visible = visible_studios()
         search = page.get_by_label("Search authorized studios",exact=True)
@@ -122,6 +122,7 @@ with sync_playwright() as p:
             expect(page.locator("#heading")).to_have_text(menu)
             assert page.request.get(base+"/api/cost-intelligence/summary").status == 403
             assert page.request.get(base+"/api/mission-control/summary?role=admin").status == 403
+            assert page.request.get(base+"/api/model-routing/policy").status == 403
             assert page.request.post(base+"/api/cost-intelligence/budget",
                 data={"monthly_usd": 10}, headers={"Origin":base,"X-Nova-Observability":"1"}).status == 403
             page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
@@ -141,6 +142,24 @@ with sync_playwright() as p:
         else:
             assert {"Code Generation","Requirement Approval & Execution","DevOps & Release Management"} <= visible
             expect(page.locator("#connection")).to_have_text("API connected")
+            page.get_by_role("button",name="Model Routing Policies",exact=True).click()
+            routing=page.frame_locator("#routingFrame")
+            expect(routing.locator("#version")).to_contain_text("Version 0")
+            expect(routing.locator("#rules .rule")).to_have_count(5)
+            expect(routing.locator("#enabled")).not_to_be_checked()
+            routing.locator("#enabled").check()
+            page.once("dialog",lambda dialog: dialog.accept())
+            routing.locator("#save").click()
+            expect(routing.locator("#version")).to_have_text("Version 1 · active")
+            assert page.request.get(base+"/api/model-routing/policy").json()["policy"]["enabled"] is True
+            routing.locator("#history").select_option("0")
+            routing.locator("#restore").click()
+            expect(routing.locator("#enabled")).not_to_be_checked()
+            page.once("dialog",lambda dialog: dialog.accept())
+            routing.locator("#save").click()
+            expect(routing.locator("#version")).to_have_text("Version 2 · disabled")
+            page.get_by_role("button",name="Providers",exact=True).click()
+            expect(page.locator("#heading")).to_have_text("Providers")
             page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
             frame = page.frame_locator("#observabilityFrame")
             expect(frame.locator("#overviewTiles")).to_contain_text("Usage records")

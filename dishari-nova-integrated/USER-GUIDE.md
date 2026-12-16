@@ -466,3 +466,16 @@ Record actual job IDs, statuses and evidence. Do not mark untested or simulated 
 **Further reading in this repository:** OBSERVABILITY-RUNBOOK.md (monitoring, cost, permission scopes); docs/GITHUB_AUTONOMY_POC.md (issue listener); docs/V041_TEST_GUIDE.md (optional engines); docs/HARNESS_DEMO.md (harness evidence); and the main [GitHub branch](https://github.com/rvnextgendev/arinova-ai-engineer-lab/tree/integration/nova-v07). Older sprint guides are historical and may reference older branches or SDKs. This guide takes precedence for the unified local demo setup.
 
 **Next steps, not implemented promises:** production identity integration and per-project authorization, independent live PM/QA/DevOps approvals, CI/CD deployment integrations, complete engine token metering and billing reconciliation, real cloud infrastructure and production security hardening.
+
+
+## Model Routing Policy Studio (optional)
+
+Sign in as admin and open **Model Routing Policies** in the Build & intelligence or Development navigation group. Existing models, code generation and approval behavior remain unchanged until you enable the policy and request model `auto`.
+
+1. Start Ollama. Click **Discover installed models**. For a switching demo, install both `llama3.2:3b` and `qwen2.5-coder:7b` if your hardware supports them.
+2. Edit the ordered rules. For Code generation, enter keywords such as `calculator, create, implement` and ordered local models `llama3.2:3b, qwen2.5-coder:7b`. The order determines preference; score and tier are configured descriptive categories, not measured model capability. Set max switches to 1 and enable generation and/or validation failure.
+3. Use **Preview routing** with “Create a Python calculator”. The installed model list comes from Ollama; the failure paths in this preview are simulations, not real inference or historical jobs.
+4. Enable adaptive routing, then **Save and activate policy** and confirm. Policy changes are versioned in the local `model-routing.db` (override with `DISHARI_ROUTING_DB`). Load an older revision and save it as a new revision to roll back.
+5. In Requirement Approval & Execution, enter `auto` as the model and generate a draft. Inspect the initial model and eligible fallback candidates in the impact review. Resolve clarifications, approve, and start. The immutable routing snapshot follows the approved draft; edits to global policy do not change that draft.
+6. Review the live execution timeline and Model Routing Policies → Actual job routing evidence. A generation or validation failure can trigger a switch to the next installed, authorized model within the existing attempt budget. A successful first model never switches artificially. Select a recorded job or refresh its history to inspect the current/initial model, switch reasons and policy version. Active job evidence refreshes while visible.
+7. An unavailable initial model, failed infrastructure preflight, disabled policy, explicit model, exhausted budget or unavailable fallback does not authorize arbitrary retries. RTF normalization itself is not retried by this generation policy. Existing acceptance, protected test, Docker isolation and delivery gates still apply. The only supported provider in this implementation is local Ollama; existing provider usage and cost recording still applies per actual model call.

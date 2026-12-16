@@ -20,3 +20,7 @@ The unified launchers now enable local SQLite demo login by default. Sign in as 
 ## Mission Control navigation
 
 The same studios now appear in three navigation modes: **My Workspace** (role-specific priorities, pinned and recent studios), **Mission Control** (lifecycle navigation with live local job tracking for administrators), and **All Studios** (the full authorized catalog). Search with Ctrl+K, pin studios with the star, and collapse the sidebar for additional workspace. Your preferences are stored locally per demo account. Admin job history, approval counts and lifecycle evidence come from the existing local job and requirement stores; restricted accounts still receive only their existing scoped aggregate observability. Service checks are on demand. The current navigation instructions are in the Markdown user guide; the printable PDF describes the earlier interface.
+
+## Optional adaptive model routing
+
+See Model Routing Policy Studio in the admin navigation. See the [user guide](USER-GUIDE.md#model-routing-policy-studio-optional) for configuring rules, previewing a failure path and inspecting actual model-switch evidence. Disabled by default; only model `auto` opts in.
