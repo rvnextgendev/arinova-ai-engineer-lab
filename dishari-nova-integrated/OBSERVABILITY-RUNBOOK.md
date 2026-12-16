@@ -23,6 +23,10 @@ Open http://127.0.0.1:8795 and select **Observability & Cost Intelligence**. The
 
 Grafana: http://127.0.0.1:3001 (username admin, password from GRAFANA_PASSWORD in .env). Navigate to Dashboards → Software Factory → Dishari Nova — Measured observability. Grafana Explore provides Nova Loki (metadata logs, query {service_name="dishari-nova"}) and Nova Tempo (trace ID lookup; a codegen job ID is its trace ID). Pushgateway receives aggregate snapshots every 15 seconds. Check export freshness and last push state; stale data is not proof the factory is healthy. Prometheus UI: http://127.0.0.1:9090.
 
+### Present the monitoring architecture
+
+From **Observability & Cost Intelligence → Telemetry Architecture**, open the separate educational view (available to all seven signed-in demo roles). It preserves the existing dashboard and selected tab. Click the application, exporter, each service, or signal filters to see its responsibility; use Play example, Next step and Reset for a successful or failed calculator walkthrough. Example LogQL, Tempo trace lookup and PromQL explain how to investigate a job in Grafana. The replay is explicitly illustrative, makes no telemetry requests, does not run an AI job, and grants no additional data permissions. Admins can continue to use the existing Open Grafana link for live dashboards and Explore.
+
 Without Docker monitoring the embedded studio and ledger still work:
 
     $env:DISHARI_REVIEW_MODE = '1'

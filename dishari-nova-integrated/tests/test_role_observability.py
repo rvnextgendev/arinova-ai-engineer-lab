@@ -46,12 +46,22 @@ def test_role_menu_and_live_aggregate(client, monkeypatch, role, scopes):
     monkeypatch.setattr(observability_api, "infrastructure", lambda: {"checks": {"docker_daemon":"ready"}})
     assert client.get("/").url.path == "/login"
     assert client.get(API+"role-summary").status_code == 401
+    assert client.get("/telemetry-architecture").url.path == "/login"
     login(client, role)
     me = client.get("/api/demo-auth/me").json()
     assert me["role"] == role and set(me["observability_scopes"]) == scopes
     assert "Observability & Cost Intelligence" in me["menus"] and "*" not in me["menus"]
     html = client.get("/observability-intelligence")
     assert html.status_code == 200 and "roleScope" in html.text and 'id="inputRate"' not in html.text
+    assert 'href="/telemetry-architecture"' in html.text
+    explainer = client.get("/telemetry-architecture")
+    assert explainer.status_code == 200
+    assert explainer.headers["Cache-Control"] == "no-store"
+    assert "illustrative data" in explainer.text
+    assert all(f'data-node="{node}"' in explainer.text for node in
+               ("app", "exporter", "alloy", "pushgateway", "loki", "tempo", "prometheus", "grafana"))
+    assert client.post("/telemetry-architecture", headers=HEADERS).status_code == 403
+    assert client.get("/telemetry-architecture", headers={"Host":"untrusted.example"}).status_code == 403
     response = client.get(API+"role-summary?role=admin")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -82,6 +92,8 @@ def test_admin_existing_access_and_origin(client):
     login(client, "admin")
     assert client.get("/api/demo-auth/me").json()["menus"] == ["*"]
     assert client.get(API+"summary").status_code == 200
+    assert client.get("/telemetry-architecture").status_code == 200
+    assert 'href="/telemetry-architecture"' in client.get("/observability-intelligence").text
     assert 'id="inputRate"' in client.get("/observability-intelligence").text
     assert client.get(API+"role-summary").status_code == 403
     assert client.get("/requirement-review").status_code == 200

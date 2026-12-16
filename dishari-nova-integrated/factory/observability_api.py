@@ -67,6 +67,17 @@ def page(request: Request):
                         headers={"Cache-Control":"no-store"})
 
 
+@router.get("/telemetry-architecture", response_class=HTMLResponse)
+def telemetry_architecture(request: Request):
+    """Static educational explainer; shares the existing local observability gate."""
+    auth(request)
+    user = role_identity(request)
+    if user and user["role"] != "admin" and not demo_auth.observability_scopes(user["role"]):
+        raise HTTPException(403, "No observability permission")
+    return HTMLResponse((ROOT/"docs"/"Telemetry_Architecture.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control":"no-store"})
+
+
 @router.get("/api/cost-intelligence/summary")
 def summary(request: Request):
     auth(request)

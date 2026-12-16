@@ -181,6 +181,45 @@ with sync_playwright() as p:
             page.reload()
             expect(page.get_by_role("button",name="Mission Control",exact=True)).to_have_attribute("aria-pressed","true")
             expect(page.get_by_role("button",name="Unpin Observability & Cost Intelligence",exact=True)).to_be_visible()
+        # Shared education view must not replace the active dashboard or
+        # extend a role's authorization to live job/cost APIs.
+        page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
+        frame = page.frame_locator("#observabilityFrame")
+        tab = "cost" if role == "admin" else "quality"
+        frame.locator('[data-tab="'+tab+'"]').click()
+        link = frame.get_by_role("link", name="Telemetry Architecture", exact=False)
+        with page.expect_popup() as popup_info:
+            link.click()
+        guide = popup_info.value
+        guide.on("pageerror", lambda error: errors.append(str(error)))
+        expect(guide.get_by_role("heading",name="Telemetry Architecture",exact=True)).to_be_visible()
+        expect(guide.locator(".notice")).to_contain_text("illustrative data")
+        expect(frame.locator('[data-panel="'+tab+'"]')).to_be_visible()
+        if role == "admin":
+            for node,title in (("exporter","Application telemetry & exporter"),("alloy","Grafana Alloy"),
+                               ("pushgateway","Pushgateway"),("loki","Loki"),("tempo","Tempo"),
+                               ("prometheus","Prometheus"),("grafana","Grafana")):
+                guide.locator('[data-node="'+node+'"]').click()
+                expect(guide.locator("#detailTitle")).to_have_text(title)
+            guide.get_by_role("button",name="Metrics",exact=True).click()
+            expect(guide.locator('[data-node="alloy"]')).to_have_class("node dim")
+            guide.get_by_role("button",name="All signals",exact=True).click()
+            guide.locator("#scenario").select_option("failure")
+            expect(guide.locator("#traceExample")).to_contain_text("Tests not run")
+            for _ in range(5):
+                guide.get_by_role("button",name="Next step",exact=True).click()
+            expect(guide.locator("#replayStatus")).to_contain_text("Grafana queries")
+            expect(guide.locator("#next")).to_be_disabled()
+            guide.get_by_role("button",name="Reset",exact=True).click()
+            expect(guide.locator("#next")).to_be_enabled()
+            guide.get_by_role("button",name="Play example",exact=True).click()
+            expect(guide.locator("#play")).to_have_text("Pause")
+            guide.locator("#play").click()
+            expect(guide.locator("#play")).to_have_text("Play example")
+            guide.locator("#theme").click()
+        else:
+            assert guide.request.get(base+"/api/cost-intelligence/summary").status == 403
+        guide.close()
         page.get_by_role("button",name="Sign out").click()
         expect(page).to_have_url(base+"/login")
         assert page.request.get(base+"/api/demo-auth/me").status == 401

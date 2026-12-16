@@ -114,7 +114,7 @@ async def guard(request,call_next):
         legacy_preview = path in ("/", "/api/demo-auth/me", "/api/demo-auth/logout")
         scopes = observability_scopes(user["role"])
         read_observability = request.method == "GET" and bool(scopes) and path in (
-            "/observability-intelligence", "/api/cost-intelligence/role-summary"
+            "/observability-intelligence", "/telemetry-architecture", "/api/cost-intelligence/role-summary"
         )
         read_health = request.method == "GET" and "health" in scopes and path == "/api/cost-intelligence/role-health"
         if not (legacy_preview or read_observability or read_health):
