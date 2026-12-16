@@ -15,31 +15,57 @@ def emit(kind,name,status,ms=0,run_id=""):
     with closing(db()) as c, c:
         c.execute("INSERT INTO events(ts,kind,name,status,ms,run_id) VALUES(?,?,?,?,?,?)",(time.time(),kind,name,status,ms,run_id))
         c.execute("DELETE FROM events WHERE id <= (SELECT MAX(id)-10000 FROM events)")
+    if status != "START":
+        from factory.observability_export import submit
+        # Old event types with arbitrary content are deliberately excluded by submit().
+        submit(kind, name, status, ms, run_id, root=kind in ("request", "codegen"),
+               parent=kind in ("engine_attempt", "phase", "evaluation"))
 def read(after=0):
     with closing(db()) as c:
         c.row_factory=sqlite3.Row
         return [dict(r) for r in c.execute("SELECT * FROM events WHERE id>? ORDER BY id LIMIT 500",(after,))]
+def request_feature(path):
+    # Static categories only; never log a user-controlled URL segment.
+    groups = {
+        "/api/requirement-review":"requirement_review", "/api/codegen":"codegen",
+        "/api/rag":"advanced_rag", "/api/ask":"rag_answer", "/api/agents":"agent_plan",
+        "/api/orchestration":"orchestration", "/api/model-intelligence":"model_intelligence",
+        "/api/github":"github", "/api/enterprise":"enterprise", "/api/skill":"skills",
+        "/api/review":"review", "/api/learning":"learning", "/api/failure":"failure",
+        "/api/studio":"studio", "/api/upload":"document_index", "/api/demo-auth":"auth",
+        "/api/health":"health", "/api/providers":"providers", "/api/cost-intelligence":"observability",
+    }
+    return next((value for prefix,value in groups.items() if path.startswith(prefix)), "other_api")
+
 async def observe(request,call_next):
-    if os.getenv("DISHARI_REVIEW_MODE")!="1" or not request.url.path.startswith("/api/") or request.url.path.startswith("/api/events"):
+    if not request.url.path.startswith("/api/"):
         return await call_next(request)
+    from factory.cost_intelligence import correlate
     run=uuid.uuid4().hex
+    feature=request_feature(request.url.path)
+    monitoring = os.getenv("DISHARI_REVIEW_MODE") == "1" or os.getenv("DISHARI_MONITORING") == "1"
+    monitoring = monitoring and not request.url.path.startswith(("/api/events", "/api/cost-intelligence"))
+    name=request.method+" "+feature
     start=time.monotonic()
-    name=request.method+" "+request.url.path
-    # Do not persist raw URLs, identifiers, query strings or payloads.
-    name=request.method+" "+"/".join(request.url.path.split("/")[:4])
-    try:
-        await asyncio.to_thread(emit,"request",name,"START",0,run)
-    except Exception:
-        pass
-    try:
-        response=await call_next(request)
-    except Exception:
-        try: await asyncio.to_thread(emit,"request",name,"ERROR",round((time.monotonic()-start)*1000,2),run)
-        except Exception: pass
-        raise
-    try: await asyncio.to_thread(emit,"request",name,str(response.status_code),round((time.monotonic()-start)*1000,2),run)
-    except Exception: pass
-    return response
+    with correlate(request_id=run, feature=feature):
+        if monitoring:
+            try: await asyncio.to_thread(emit,"request",name,"START",0,run)
+            except Exception: pass
+        try:
+            response=await call_next(request)
+        except Exception:
+            if monitoring:
+                try: await asyncio.to_thread(emit,"request",name,"ERROR",round((time.monotonic()-start)*1000,2),run)
+                except Exception: pass
+            raise
+        if monitoring:
+            # Route templates are safe; raw URLs and query strings are not.
+            route=getattr(request.scope.get("route"), "path", None)
+            if route and route.startswith("/api/"):
+                name=request.method+" "+route
+            try: await asyncio.to_thread(emit,"request",name,str(response.status_code),round((time.monotonic()-start)*1000,2),run)
+            except Exception: pass
+        return response
 @router.get("/api/events/history")
 def history(request:Request,after:int=0):
     authorize(request)

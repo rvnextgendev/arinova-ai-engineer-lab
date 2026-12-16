@@ -27,7 +27,15 @@ def ollama_json(path, payload, stage, timeout=90):
         success = True
         return result
     finally:
-        record_usage(stage, payload.get("model","unknown"), result, time.monotonic()-start, success)
+        from factory.cost_intelligence import record_ollama
+        elapsed = time.monotonic()-start
+        record_ollama(payload.get("model","unknown"), stage, result, elapsed*1000,
+                      "success" if success else "failed", embedding=path == "/api/embed")
+        try:
+            record_usage(stage, payload.get("model","unknown"), result, elapsed, success)
+        except Exception:
+            # Legacy endpoint remains available; telemetry must not mask inference errors.
+            pass
 
 @router.get("/health")
 def health():

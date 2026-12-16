@@ -74,3 +74,42 @@ jobs:
           path: |
             dishari-nova-integrated/logs/
             dishari-nova-integrated/launcher.*.log
+  observability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-e2e.txt
+      - name: Configure ephemeral monitoring
+        run: |
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+          echo "GRAFANA_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+      - name: Docker configuration and ingestion smoke
+        run: |
+          docker compose --profile monitoring config --quiet
+          docker compose --profile monitoring up -d
+          DISHARI_MONITORING_SMOKE_DISPOSABLE=1 python -m monitoring.smoke
+      - name: Browser smoke on disposable local review instance
+        run: |
+          python -m playwright install --with-deps chromium
+          temp=$(mktemp -d)
+          export DISHARI_REVIEW_MODE=1 DISHARI_E2E_DISPOSABLE=1
+          export DISHARI_COST_DB="$temp/cost.db" DISHARI_EVENTS_DB="$temp/events.db"
+          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs"
+          python -m uvicorn factory.app:app --host 127.0.0.1 --port 8795 > "$temp/factory.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8795/api/providers >/dev/null; then break; fi
+            sleep 1
+          done
+          python e2e/observability_check.py
+      - name: Clean up ephemeral monitoring
+        if: always()
+        run: |
+          docker compose --profile monitoring ps
+          docker compose --profile monitoring logs --tail=50
+          docker compose --profile monitoring stop

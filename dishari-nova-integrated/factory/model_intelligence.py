@@ -28,8 +28,14 @@ def probe(model):
     req = urllib.request.Request(url + "/api/generate", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
     start = time.monotonic()
-    with urllib.request.urlopen(req, timeout=60) as response:
-        result = json.load(response)
+    from factory.cost_intelligence import record_ollama
+    result, outcome = {}, "failed"
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            result = json.load(response)
+        outcome = "success"
+    finally:
+        record_ollama(model, "model_probe", result, (time.monotonic()-start)*1000, outcome)
     return {"model": model, "status": "passed" if result.get("done") and result.get("response","").strip() else "failed",
             "ms": round((time.monotonic()-start)*1000), "input_tokens": result.get("prompt_eval_count"),
             "output_tokens": result.get("eval_count")}

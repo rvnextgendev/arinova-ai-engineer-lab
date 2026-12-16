@@ -10,3 +10,9 @@ Local lab only: no production auth, semantic embeddings, real code generation, l
 
 ## Management presentations
 Open Management in the dashboard or http://localhost:8795/presentation. The original briefing is at /presentation/original. Both HTML files are also available offline under docs/. Future sprints are proposals, not completed capabilities. Run validate.ps1 -SkipBrowser for regression and validate.ps1 with running services for browser checks. SQLite security remediation and full Windows acceptance remain pending.
+
+## V0.8 Observability & Cost Intelligence
+
+See [the observability runbook](OBSERVABILITY-RUNBOOK.md) for the optional monitoring
+stack, startup commands, measured provider usage, rate-based job costing, budget
+alerts and validation. Existing flows and review gates remain unchanged.

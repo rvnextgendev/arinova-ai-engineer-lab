@@ -36,9 +36,11 @@ def draft(request: Request, config: dict):
         from .model_intelligence import choose_model, installed_models
         req.model = choose_model(MODEL, installed_models())
     enforce(req.requirements, "input")
-    spec = normalize(req.requirements, req.model)
-    enforce(spec.model_dump_json(), "output")
     ident = uuid.uuid4().hex
+    from .cost_intelligence import correlate
+    with correlate(approval_id=ident):
+        spec = normalize(req.requirements, req.model)
+    enforce(spec.model_dump_json(), "output")
     with db() as c:
         c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (ident, canonical(req), spec.model_dump_json(), 1, "pending"))
         c.execute("INSERT INTO audit VALUES (?,?,?,?)", (ident, 1, "draft", time.time()))

@@ -1,6 +1,6 @@
 """Worker scripts run inside the existing isolated Docker workspace."""
 DIRECT = r"""
-import json, sys, urllib.request, pathlib, re
+import json, sys, urllib.request, pathlib, re, time
 root = pathlib.Path('/workspace').resolve()
 prompt = sys.argv[2]
 existing = {}
@@ -17,8 +17,20 @@ req = urllib.request.Request('http://host.docker.internal:11434/api/chat', data=
 print('Requesting direct Ollama generation', flush=True)
 for attempt in range(2):
     req = urllib.request.Request('http://host.docker.internal:11434/api/chat', data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req, timeout=240) as response:
-        result=json.loads(response.read(2000000))
+    marker = 'NOVA_USAGE_' + sys.argv[3] + ' '
+    print(marker + json.dumps({'state':'start','attempt':attempt+1}), flush=True)
+    started = time.monotonic()
+    result, ok = {}, False
+    try:
+        with urllib.request.urlopen(req, timeout=240) as response:
+            result=json.loads(response.read(2000000))
+        ok = True
+    finally:
+        data = result if isinstance(result, dict) else {}
+        print(marker + json.dumps({'state':'end','attempt':attempt+1,'ok':ok,
+              'ms':round((time.monotonic()-started)*1000,2),
+              'prompt_eval_count':data.get('prompt_eval_count'),
+              'eval_count':data.get('eval_count')}), flush=True)
     try:
         parsed=json.loads(result['message']['content'])
         files=parsed.get('files') if isinstance(parsed,dict) else None

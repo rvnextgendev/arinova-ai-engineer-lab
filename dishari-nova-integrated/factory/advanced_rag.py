@@ -18,8 +18,17 @@ def ollama(path, payload):
     url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
     req = urllib.request.Request(url + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=120) as response:
-        return json.load(response)
+    from factory.cost_intelligence import record_ollama
+    import time
+    start, result, outcome = time.monotonic(), {}, "failed"
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response:
+            result = json.load(response)
+        outcome = "success"
+        return result
+    finally:
+        record_ollama(payload["model"], "rag_embedding" if path == "/api/embed" else "rag_judge",
+                      result, (time.monotonic()-start)*1000, outcome, embedding=path == "/api/embed")
 
 def embedding_model():
     return os.getenv("DISHARI_EMBED_MODEL", "nomic-embed-text")

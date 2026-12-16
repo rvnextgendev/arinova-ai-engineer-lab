@@ -168,11 +168,15 @@ def event(job, message, **extra):
 
 def run_container(job, phase, script, args, network):
     name = "dishari-" + job["id"] + "-" + phase
+    nonce = uuid.uuid4().hex if phase == "generate" and script == DIRECT else None
+    if nonce:
+        args = [*args, nonce]
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
            "-w", "/workspace", "--entrypoint", "python", (policy.image(job.get("active_engine", job["engine"]), IMAGE) if phase == "generate" else IMAGE), "-u", "-", *args]
     started = time.monotonic()
+    code = None
     with LOCK:
         job.update(stage=phase, live_log="", container=name)
     # Use a temporary log file rather than a pipe to avoid deadlocks.
@@ -192,6 +196,8 @@ def run_container(job, phase, script, args, network):
                         reader.seek(0, 2)
                         reader.seek(max(0, reader.tell()-24000))
                         tail = reader.read().decode(errors="replace")
+                        if nonce:
+                            tail = "\n".join(line for line in tail.splitlines() if not line.startswith("NOVA_USAGE_" + nonce))
                     with LOCK:
                         job["live_log"] = tail
                     if time.monotonic() >= deadline:
@@ -208,19 +214,53 @@ def run_container(job, phase, script, args, network):
             output.seek(0, 2)
             output.seek(max(0, output.tell()-24000))
             tail = output.read().decode(errors="replace")
+            if nonce:
+                tail = "\n".join(line for line in tail.splitlines() if not line.startswith("NOVA_USAGE_" + nonce))
             with LOCK:
                 job.update(live_log=tail, container=None)
-            event(job, phase + " output", output=tail, seconds=round(time.monotonic()-started, 2))
+            elapsed = (time.monotonic()-started)*1000
+            if nonce:
+                try:
+                    from .cost_intelligence import record_worker_log
+                    record_worker_log(output, nonce, job, elapsed, interrupted=code is None)
+                except Exception:
+                    event(job, "Direct worker usage unavailable")
+            try:
+                from .telemetry import emit
+                emit("phase", phase, "passed" if code == 0 else "failed", elapsed, job["id"])
+            except Exception:
+                pass
+            event(job, phase + " output", output=tail, seconds=round(elapsed/1000, 2))
     return code
 
 def generate(job, requirement):
     engine = job.get("active_engine", job.get("engine", "openhands"))
     script = {"direct": DIRECT, "aider": AIDER, "openhands": WORKER, "opencode": OPENCODE}[engine]
     event(job, "Starting generation engine", engine=engine, model=job["model"])
-    if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
-        raise RuntimeError(engine + " generation failed; inspect output")
+    started, outcome = time.monotonic(), "failed"
+    try:
+        if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
+            raise RuntimeError(engine + " generation failed; inspect output")
+        outcome = "passed"
+    finally:
+        duration = (time.monotonic()-started)*1000
+        if engine != "direct":
+            from .cost_intelligence import record
+            record("ollama", job["model"], "codegen", None, None, duration,
+                   outcome, "engine_usage_unavailable", engine=engine, job_id=job.get("id"))
+        try:
+            from .telemetry import emit
+            emit("engine_attempt", engine, outcome, duration, job.get("id", ""))
+        except Exception:
+            pass
 
 def execute(job, requirement):
+    from .cost_intelligence import correlate
+    with correlate(job_id=job["id"], approval_id=job.get("approval_id")):
+        return _execute(job, requirement)
+
+
+def _execute(job, requirement):
     try:
         evidence = {"baseline": "not_applicable", "protected_tests": "not_applicable", "validation": "pending"}
         job["harness"] = evidence
@@ -230,7 +270,16 @@ def execute(job, requirement):
         event(job, "MCP: " + mcp_status.upper(), mcp=True, status=mcp_status, reason="Post-generation workspace analysis" if mcp_enabled and job["mode"] != "existing" else "Session setting")
         event(job, "Harness started")
         job["stage"] = "preflight"
+        preflight_start = time.monotonic()
         evidence["preflight"] = harness.preflight(job["model"], IMAGE, job["mode"], job["engine"])
+        try:
+            from .telemetry import emit as preflight_emit
+            preflight_emit("phase", "preflight", "failed" if "failed" in evidence["preflight"].values() else "passed",
+                           (time.monotonic()-preflight_start)*1000, job["id"])
+            for check, outcome in evidence["preflight"].items():
+                preflight_emit("health", "preflight_"+check, outcome, 0, job["id"])
+        except Exception:
+            pass
         if "failed" in evidence["preflight"].values():
             raise RuntimeError("Harness preflight failed; inspect evidence")
         event(job, "Harness preflight passed")
@@ -267,6 +316,11 @@ def execute(job, requirement):
                 event(job, "MCP: " + name + " " + status.upper(), mcp=True, step=name, status=status, **details)
             mcp = asyncio.run(validate(root=ROOT/job["id"], task=requirement, on_event=mcp_event, generated=generated))
             evidence["mcp"] = mcp
+            try:
+                from .telemetry import emit as mcp_emit
+                mcp_emit("phase","mcp",mcp["status"],mcp["elapsed_ms"],job["id"])
+            except Exception:
+                pass
             event(job, "MCP repository discovery " + ("completed" if mcp["status"] == "passed" else "failed"), mcp=True, status=mcp["status"], ms=mcp["elapsed_ms"], **({"error": mcp["error"]} if "error" in mcp else {}))
             if mcp["status"] != "passed":
                 raise RuntimeError("MCP repository discovery failed; inspect harness evidence")
@@ -614,6 +668,7 @@ def deliver(ident: str, req: Delivery):
             validate_target(Requirement(requirements="Publish reviewed source", mode="new", repository=req.repository))
             job.update(mode="new", repository=req.repository)
         job["status"] = "delivering"
+    delivery_start = time.monotonic()
     try:
         src = ROOT/ident
         if source_digest(src) != job["digest"]:
@@ -653,5 +708,12 @@ def deliver(ident: str, req: Delivery):
             job["status"] = "delivery_failed"
         archive(job)
         raise HTTPException(502, "Delivery failed; inspect job events") from exc
+    finally:
+        try:
+            from .telemetry import emit
+            emit("phase","github_delivery","passed" if job["status"]=="delivered" else "failed",
+                 (time.monotonic()-delivery_start)*1000,ident)
+        except Exception:
+            pass
     archive(job)
     return snapshot(job)

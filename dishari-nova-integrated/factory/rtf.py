@@ -32,8 +32,17 @@ def ollama(prompt: str, model: str) -> str:
     url = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
     request = urllib.request.Request(url + "/api/generate",
         data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=max(10, min(600, int(os.getenv("DISHARI_RTF_TIMEOUT", "90"))))) as response:
-        return json.loads(response.read(262145))["response"]
+    from factory.cost_intelligence import record_ollama
+    import time
+    start, result, outcome = time.monotonic(), {}, "failed"
+    try:
+        with urllib.request.urlopen(request, timeout=max(10, min(600, int(os.getenv("DISHARI_RTF_TIMEOUT", "90"))))) as response:
+            result = json.loads(response.read(262145))
+        answer = result["response"]
+        outcome = "success"
+        return answer
+    finally:
+        record_ollama(model, "requirement_rtf", result, (time.monotonic()-start)*1000, outcome)
 
 def normalize(requirement: str, model: str, complete: Callable = ollama) -> RTF:
     if not requirement.strip() or len(requirement) > 4000:
