@@ -16,3 +16,5 @@ Open Management in the dashboard or http://localhost:8795/presentation. The orig
 See [the observability runbook](OBSERVABILITY-RUNBOOK.md) for the optional monitoring
 stack, startup commands, measured provider usage, rate-based job costing, budget
 alerts and validation. Existing flows and review gates remain unchanged.
+
+The unified launchers now enable local SQLite demo login by default. Sign in as admin/admin for the complete existing workflows, or use the manager, management, developer, qa, devops and release accounts (username equals password) for assigned menus and scoped read-only observability. These are localhost demo credentials, not production auth. See the runbook for the permission matrix.

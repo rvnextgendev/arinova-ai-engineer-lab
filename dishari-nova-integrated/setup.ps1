@@ -1,13 +1,15 @@
-param([switch]$NoBrowser, [switch]$Restart, [switch]$Status)
+param([switch]$NoBrowser, [switch]$Restart, [switch]$Status, [ValidateRange(1,65535)][int]$Port = 8795)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $root = $PSScriptRoot
+if (!$env:DISHARI_DEMO_LOGIN) { $env:DISHARI_DEMO_LOGIN = '1' }
+if ($env:DISHARI_DEMO_LOGIN -eq '1' -and !$env:DISHARI_REVIEW_MODE) { $env:DISHARI_REVIEW_MODE = '1' }
 $logs = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $children = @()
 $state = Join-Path $logs 'services.json'
 if ($Status) {
-    foreach ($port in 8795,5080,11434,5433) {
+    foreach ($port in $Port,5080,11434,5433) {
         Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object LocalPort,OwningProcess
     }
     return
@@ -34,7 +36,7 @@ function Wait-Ready($Process, [string]$Url, [string]$Name) {
     throw "$Name readiness timeout. Inspect $logs."
 }
 try {
-    Assert-FreePort 8795
+    Assert-FreePort $Port
     Assert-FreePort 5080
     Get-Command dotnet -ErrorAction Stop | Out-Null
     [xml]$project = Get-Content .\examples\employee\Employee.csproj -Raw
@@ -55,14 +57,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
     dotnet build .\examples\employee\Employee.csproj
     if ($LASTEXITCODE -ne 0) { throw '.NET build failed' }
-    $api = Start-Process -FilePath $python -ArgumentList '-m uvicorn factory.app:app --host 127.0.0.1 --port 8795' -WorkingDirectory $root -RedirectStandardOutput "$logs\factory.out.log" -RedirectStandardError "$logs\factory.err.log" -PassThru -NoNewWindow
+    $api = Start-Process -FilePath $python -ArgumentList "-m uvicorn factory.app:app --host 127.0.0.1 --port $Port" -WorkingDirectory $root -RedirectStandardOutput "$logs\factory.out.log" -RedirectStandardError "$logs\factory.err.log" -PassThru -NoNewWindow
     $children += $api
     $employee = Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList 'Employee.dll' -WorkingDirectory (Join-Path $root "examples\employee\bin\Debug\$framework") -RedirectStandardOutput "$logs\employee.out.log" -RedirectStandardError "$logs\employee.err.log" -PassThru -NoNewWindow
     $children += $employee
-    Wait-Ready $api 'http://127.0.0.1:8795/api/providers' 'Factory'
+    $readyPath = if ($env:DISHARI_DEMO_LOGIN -eq '1') { '/login' } else { '/api/providers' }
+    Wait-Ready $api "http://127.0.0.1:${Port}$readyPath" 'Factory'
     Wait-Ready $employee 'http://localhost:5080/api/employees' 'Employee Management'
     Write-Host 'Both services ready. Ctrl+C to stop. Logs:' $logs
-    if (!$NoBrowser) { Start-Process 'http://localhost:8795' }
+    if (!$NoBrowser) { Start-Process "http://127.0.0.1:$Port" }
     while ($true) {
         foreach ($p in $children) {
             $p.Refresh()

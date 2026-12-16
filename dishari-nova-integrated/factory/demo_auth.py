@@ -18,6 +18,23 @@ ROLES = {
  "management": ["Overview","Management","Quality & Delivery","Implementation Tracker"],
  "release": ["Overview","DevOps & Release Management","Quality & Delivery"],
 }
+# The legacy menus remain role previews; this new surface has dedicated,
+# server-enforced read-only scopes. Admin retains the existing full workflows.
+OBSERVABILITY_MENU = "Observability & Cost Intelligence"
+OBSERVABILITY_SCOPES = {
+    "manager": ("quality", "cost"),
+    "management": ("quality", "cost"),
+    "developer": ("quality", "performance"),
+    "qa": ("quality", "validation"),
+    "devops": ("quality", "performance", "health"),
+    "release": ("quality", "validation", "health"),
+}
+for role in OBSERVABILITY_SCOPES:
+    ROLES[role].append(OBSERVABILITY_MENU)
+
+def observability_scopes(role):
+    return OBSERVABILITY_SCOPES.get(role, ())
+
 def enabled():
     return os.getenv("DISHARI_DEMO_LOGIN") == "1"
 def digest(password, salt):
@@ -32,7 +49,7 @@ def seed():
         for name in ROLES:
             if not c.execute("SELECT 1 FROM users WHERE username=?",(name,)).fetchone():
                 salt=secrets.token_bytes(16)
-                c.execute("INSERT INTO users VALUES(?,?,?,?)",(name,name,salt,digest(name,salt)))
+                c.execute("INSERT OR IGNORE INTO users VALUES(?,?,?,?)",(name,name,salt,digest(name,salt)))
 def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 def identity(request):
@@ -42,7 +59,8 @@ def identity(request):
         row=c.execute("SELECT u.username,u.role FROM sessions s JOIN users u ON u.username=s.username WHERE s.token_hash=? AND s.expires>?",(token_hash(token),time.time())).fetchone()
     return {"username":row[0],"role":row[1],"menus":ROLES.get(row[1],[])} if row else None
 def local(request):
-    return request.client and request.client.host in ("127.0.0.1","::1")
+    return (request.client and request.client.host in ("127.0.0.1","::1")
+            and request.url.hostname in ("localhost","127.0.0.1","::1"))
 def origin_ok(request):
     return request.headers.get("origin")==str(request.base_url).rstrip("/")
 class Credentials(BaseModel):
@@ -73,7 +91,7 @@ def me(request:Request):
     if not enabled(): return {"enabled":False,"menus":["*"]}
     user=identity(request)
     if not user: raise HTTPException(401)
-    return {"enabled":True,**user}
+    return {"enabled":True,**user,"observability_scopes":list(observability_scopes(user["role"])) if user["role"]!="admin" else ["*"]}
 @router.post("/logout")
 def logout(request:Request):
     if not local(request) or not origin_ok(request): raise HTTPException(403)
@@ -89,13 +107,22 @@ async def guard(request,call_next):
     user=identity(request)
     if not user:
         return JSONResponse({"detail":"Login required"},401) if path.startswith("/api/") else RedirectResponse("/login",303)
-    # Admin retains the legacy workflows. Other roles are intentionally preview-only.
-    if user["role"]!="admin" and path not in ("/","/api/demo-auth/me","/api/demo-auth/logout"):
-        return JSONResponse({"detail":"Role preview: live operations require admin"},403)
+    request.state.demo_identity = user
+    # Explicitly allow only the new role-observability read endpoints.
+    # Never grant legacy execution, approval, job details, pricing or budget writes.
+    if user["role"] != "admin":
+        legacy_preview = path in ("/", "/api/demo-auth/me", "/api/demo-auth/logout")
+        scopes = observability_scopes(user["role"])
+        read_observability = request.method == "GET" and bool(scopes) and path in (
+            "/observability-intelligence", "/api/cost-intelligence/role-summary"
+        )
+        read_health = request.method == "GET" and "health" in scopes and path == "/api/cost-intelligence/role-health"
+        if not (legacy_preview or read_observability or read_health):
+            return JSONResponse({"detail":"This operation requires admin authorization"},403)
     response=await call_next(request)
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["X-Frame-Options"]="SAMEORIGIN"
     response.headers["Referrer-Policy"]="no-referrer"
     return response
-LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>Dishari Nova Login</title><style>body{background:#0b1220;color:#e2e8f0;font:16px system-ui;max-width:440px;margin:10vh auto;padding:24px}input,button{display:block;width:100%;padding:12px;margin:12px 0;box-sizing:border-box}button{background:#087f79;color:white;border:0}</style><h1>Dishari Nova</h1><p>Local demonstration only. Username equals password. Accounts: admin, manager, developer, qa, devops, management, release.</p><form id=f><input id=u placeholder=Username autocomplete=username required><input id=p type=password placeholder=Password autocomplete=current-password required><button>Sign in</button></form><p id=msg role=alert></p><script>f.onsubmit=async e=>{e.preventDefault();try{let r=await fetch('/api/demo-auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});if(r.ok)location.href='/';else msg.textContent='Login failed'}catch(e){msg.textContent='Service unavailable'}};</script>"""
+LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>Dishari Nova Login</title><style>body{background:#0b1220;color:#e2e8f0;font:16px system-ui;max-width:440px;margin:10vh auto;padding:24px}input,button{display:block;width:100%;padding:12px;margin:12px 0;box-sizing:border-box}button{background:#087f79;color:white;border:0}</style><h1>Dishari Nova</h1><p>Local demonstration only. Username equals password for this localhost demonstration. Accounts: admin, manager, developer, qa, devops, management, release. Admin runs live workflows; other roles have scoped read-only observability and workflow previews.</p><form id=f><label for=u>Username</label><input id=u placeholder=Username autocomplete=username required><label for=p>Password</label><input id=p type=password placeholder=Password autocomplete=current-password required><button>Sign in</button></form><p id=msg role=alert></p><script>f.onsubmit=async e=>{e.preventDefault();try{let r=await fetch('/api/demo-auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});if(r.ok)location.href='/';else msg.textContent='Login failed'}catch(e){msg.textContent='Service unavailable'}};</script>"""

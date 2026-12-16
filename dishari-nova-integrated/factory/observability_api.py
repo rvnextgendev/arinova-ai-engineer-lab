@@ -1,6 +1,7 @@
 """Local operator observability UI and read-only job cost lookup."""
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from . import cost_intelligence as costs
 from .review import authorize
+from . import demo_auth
 from .observability_export import status as export_status
 
 router = APIRouter()
@@ -27,6 +29,27 @@ def auth(request, mutate=False):
         raise HTTPException(403, "Same-origin Studio mutation required")
 
 
+def role_identity(request):
+    """Middleware-authenticated local identity. Never trust role query params."""
+    if not demo_auth.enabled():
+        return None
+    user = getattr(request.state, "demo_identity", None)
+    if not user:
+        raise HTTPException(401, "Login required")
+    return user
+
+
+def restricted_scopes(request):
+    auth(request)
+    user = role_identity(request)
+    if not user or user["role"] == "admin":
+        raise HTTPException(403, "Use the administrator observability studio")
+    scopes = demo_auth.observability_scopes(user["role"])
+    if not scopes:
+        raise HTTPException(403, "No observability permission")
+    return user["role"], scopes
+
+
 def no_store(data):
     return JSONResponse(data, headers={"Cache-Control":"no-store"})
 
@@ -34,7 +57,13 @@ def no_store(data):
 @router.get("/observability-intelligence", response_class=HTMLResponse)
 def page(request: Request):
     auth(request)
-    return HTMLResponse((ROOT/"docs"/"Observability_Intelligence.html").read_text(encoding="utf-8"),
+    user = role_identity(request)
+    filename = "Observability_Intelligence.html"
+    if user and user["role"] != "admin":
+        if not demo_auth.observability_scopes(user["role"]):
+            raise HTTPException(403, "No observability permission")
+        filename = "Observability_Role.html"
+    return HTMLResponse((ROOT/"docs"/filename).read_text(encoding="utf-8"),
                         headers={"Cache-Control":"no-store"})
 
 
@@ -43,7 +72,7 @@ def summary(request: Request):
     auth(request)
     from .telemetry import db, metrics_summary
     with closing(db()) as c:
-        c.row_factory = __import__("sqlite3").Row
+        c.row_factory = sqlite3.Row
         events = [dict(r) for r in c.execute("""SELECT kind,name,status,COUNT(*) count,AVG(ms) mean_ms
             FROM events WHERE kind IN ('request','engine_attempt','phase','codegen','evaluation','test')
             AND status!='START' GROUP BY kind,name,status ORDER BY kind,name,status""")]
@@ -155,3 +184,56 @@ def health(request: Request):
     except Exception:
         pass
     return no_store(snapshot)
+
+
+@router.get("/api/cost-intelligence/role-summary")
+def role_summary(request: Request):
+    role, scopes = restricted_scopes(request)
+    from .telemetry import db, metrics_summary
+    result = {"role": role, "permissions": list(scopes),
+              "scope": "Shared local aggregate telemetry. Read-only; no job ownership or tenant isolation."}
+    if "quality" in scopes:
+        quality = metrics_summary()
+        result["quality"] = {key: quality[key] for key in ("codegen", "evaluation", "review_checks")}
+    if "cost" in scopes or "performance" in scopes:
+        data = costs.summary()
+        if "cost" in scopes:
+            fields = ("calls", "input_tokens", "output_tokens", "input_known_calls",
+                      "output_known_calls", "known_cost_usd", "priced_calls", "unpriced_calls")
+            result["cost"] = {
+                "totals": {key: data["totals"][key] for key in fields},
+                "month": {key: data["month"][key] for key in fields},
+                "budget": data["budget"],
+                "scope": data["scope"],
+            }
+        if "performance" in scopes:
+            # Models and aggregate timing/counters are permitted; financial fields
+            # and detailed job/approval/request identifiers are not.
+            fields = ("provider", "model", "calls", "mean_ms", "input_tokens",
+                      "output_tokens", "input_known_calls", "output_known_calls")
+            result["models"] = [{key: row[key] for key in fields} for row in data["by_model"]]
+    if "validation" in scopes or "performance" in scopes:
+        # Only fixed phase/engine categories: never arbitrary route or log text.
+        phases = {"preflight", "baseline", "generate", "evaluate", "acceptance", "mcp", "github_delivery"}
+        engines = {"direct", "aider", "openhands", "opencode"}
+        if "performance" not in scopes:
+            phases = {"baseline", "evaluate", "acceptance", "mcp", "github_delivery"}
+            engines = set()
+        with closing(db()) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute("""SELECT kind,name,status,COUNT(*) count,AVG(ms) mean_ms
+                FROM events WHERE kind IN ('phase','engine_attempt')
+                GROUP BY kind,name,status ORDER BY kind,name,status""")
+            result["phases"] = [dict(row) for row in rows
+                                if row["status"].lower() in {"start", "passed", "failed", "skipped", "success", "timeout", "cancelled", "interrupted", "error", "finished", "pending", "running"}
+                                and ((row["kind"] == "phase" and row["name"] in phases)
+                                or (row["kind"] == "engine_attempt" and row["name"] in engines))]
+    return no_store(result)
+
+
+@router.get("/api/cost-intelligence/role-health")
+def role_health(request: Request):
+    _, scopes = restricted_scopes(request)
+    if "health" not in scopes:
+        raise HTTPException(403, "Infrastructure visibility not assigned")
+    return no_store(infrastructure())

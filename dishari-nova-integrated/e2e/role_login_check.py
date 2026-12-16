@@ -1,0 +1,70 @@
+"""Real browser login, role menu authorization, observability and logout.
+Run against a disposable local instance with DISHARI_DEMO_LOGIN=1,
+DISHARI_REVIEW_MODE=1 and isolated SQLite databases.
+"""
+import os
+from playwright.sync_api import sync_playwright, expect
+
+base = os.getenv("DISHARI_E2E_URL", "http://127.0.0.1:8796")
+roles = {
+    "manager": ("Requirement Approval & Execution", {"quality", "cost"}),
+    "management": ("Management", {"quality", "cost"}),
+    "developer": ("Code Generation", {"quality", "performance"}),
+    "qa": ("Quality & Delivery", {"quality", "validation"}),
+    "devops": ("DevOps & Release Management", {"quality", "performance", "health"}),
+    "release": ("DevOps & Release Management", {"quality", "validation", "health"}),
+}
+with sync_playwright() as p:
+    path = os.getenv("DISHARI_CHROMIUM_EXECUTABLE")
+    browser = p.chromium.launch(**({"executable_path": path} if path else {}))
+    page = browser.new_page(viewport={"width":1440,"height":1000})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base)
+    expect(page).to_have_url(base+"/login")
+    for role in (*roles, "admin"):
+        page.get_by_label("Username", exact=True).fill(role)
+        page.get_by_label("Password", exact=True).fill(role)
+        page.get_by_role("button", name="Sign in").click()
+        expect(page.locator("#demoIdentity")).to_contain_text(role+" · "+role)
+        expect(page.locator("#nav")).to_be_visible()
+        me = page.request.get(base+"/api/demo-auth/me").json()
+        visible = set(page.locator("#nav button:visible").all_text_contents())
+        if role != "admin":
+            menu, scopes = roles[role]
+            assert visible == set(me["menus"])
+            page.get_by_role("button",name=menu,exact=True).click()
+            expect(page.locator("#heading")).to_have_text(menu)
+            assert page.request.get(base+"/api/cost-intelligence/summary").status == 403
+            assert page.request.post(base+"/api/cost-intelligence/budget",
+                data={"monthly_usd": 10}, headers={"Origin":base,"X-Nova-Observability":"1"}).status == 403
+            page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
+            frame = page.frame_locator("#observabilityFrame")
+            expect(frame.locator("#roleScope")).to_contain_text(role+" · Read-only")
+            for scope in ("quality","cost","performance","validation","health"):
+                tab = frame.locator('[data-tab="'+scope+'"]')
+                if scope in scopes:
+                    expect(tab).to_be_visible()
+                    tab.click()
+                    expect(frame.locator('[data-panel="'+scope+'"]')).to_be_visible()
+                    if scope == "health":
+                        expect(frame.locator("#healthRows")).to_contain_text("docker_daemon",timeout=30000)
+                else:
+                    expect(tab).to_be_hidden()
+            expect(frame.locator("#inputRate")).to_have_count(0)
+        else:
+            assert {"Code Generation","Requirement Approval & Execution","DevOps & Release Management"} <= visible
+            expect(page.locator("#connection")).to_have_text("API connected")
+            page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
+            frame = page.frame_locator("#observabilityFrame")
+            expect(frame.locator("#overviewTiles")).to_contain_text("Usage records")
+            frame.get_by_role("button",name="Token cost & budgets").click()
+            expect(frame.locator("#inputRate")).to_be_visible()
+            page.get_by_role("button",name="Requirement Approval & Execution",exact=True).click()
+            expect(page.frame_locator("#approvalFrame").locator("#jobUsage")).to_have_text("Select a job to inspect its usage ledger.")
+        page.get_by_role("button",name="Sign out").click()
+        expect(page).to_have_url(base+"/login")
+        assert page.request.get(base+"/api/demo-auth/me").status == 401
+    assert not errors, errors
+    browser.close()
+print("All seven demo account browser login, menus, role scopes and logout checks passed")

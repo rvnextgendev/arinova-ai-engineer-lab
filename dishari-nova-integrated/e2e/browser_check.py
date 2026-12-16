@@ -5,6 +5,11 @@ with sync_playwright() as p:
     browser=p.chromium.launch()
     page=browser.new_page()
     page.goto("http://127.0.0.1:8795")
+    # Default launchers now authenticate; also retain the legacy disabled-mode test.
+    if page.url.endswith("/login"):
+        page.get_by_label("Username", exact=True).fill("admin")
+        page.get_by_label("Password", exact=True).fill("admin")
+        page.get_by_role("button", name="Sign in").click()
     expect(page.locator("#connection")).to_have_text("API connected")
     page.get_by_role("button",name="Providers",exact=True).click()
     page.get_by_role("button",name="Refresh health").click()

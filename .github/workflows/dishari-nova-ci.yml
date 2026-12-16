@@ -28,6 +28,8 @@ jobs:
       - run: dotnet build examples/employee/Employee.csproj
   windows-e2e:
     runs-on: windows-latest
+    env:
+      DISHARI_DEMO_LOGIN: "0" # Keep the existing unauthed legacy browser regression.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -96,7 +98,7 @@ jobs:
         run: |
           python -m playwright install --with-deps chromium
           temp=$(mktemp -d)
-          export DISHARI_REVIEW_MODE=1 DISHARI_E2E_DISPOSABLE=1
+          export DISHARI_REVIEW_MODE=1 DISHARI_E2E_DISPOSABLE=1 DISHARI_DEMO_LOGIN=0
           export DISHARI_COST_DB="$temp/cost.db" DISHARI_EVENTS_DB="$temp/events.db"
           export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs"
           python -m uvicorn factory.app:app --host 127.0.0.1 --port 8795 > "$temp/factory.log" 2>&1 &
@@ -107,6 +109,21 @@ jobs:
             sleep 1
           done
           python e2e/observability_check.py
+      - name: Role login and menu browser smoke
+        run: |
+          temp=$(mktemp -d)
+          export DISHARI_REVIEW_MODE=1 DISHARI_DEMO_LOGIN=1
+          export DISHARI_DEMO_AUTH_DB="$temp/auth.db"
+          export DISHARI_COST_DB="$temp/cost.db" DISHARI_EVENTS_DB="$temp/events.db"
+          export DISHARI_DB="$temp/factory.db" DISHARI_CODEGEN_DIR="$temp/jobs"
+          python -m uvicorn factory.app:app --host 127.0.0.1 --port 8796 > "$temp/factory.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8796/login >/dev/null; then break; fi
+            sleep 1
+          done
+          DISHARI_E2E_URL=http://127.0.0.1:8796 python e2e/role_login_check.py
       - name: Clean up ephemeral monitoring
         if: always()
         run: |

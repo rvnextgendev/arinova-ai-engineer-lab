@@ -21,6 +21,7 @@ docker compose --profile monitoring up -d
 if ($LASTEXITCODE -ne 0) { throw 'Monitoring startup failed; inspect docker compose --profile monitoring logs.' }
 $env:DISHARI_MONITORING = '1'
 $env:DISHARI_REVIEW_MODE = '1'
+if (!$env:DISHARI_DEMO_LOGIN) { $env:DISHARI_DEMO_LOGIN = '1' }
 Write-Host 'Monitoring containers requested. Check readiness in Observability & Cost Intelligence.'
 Write-Host 'Grafana: http://127.0.0.1:3001 (admin / configured GRAFANA_PASSWORD)'
 Write-Host 'Telemetry will begin exporting when the local factory starts with DISHARI_MONITORING=1.'
