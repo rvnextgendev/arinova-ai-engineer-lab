@@ -1,7 +1,7 @@
 """Local-only real OpenHands generation. Never mount the source repository or credentials."""
 import os, json, subprocess, threading, time, uuid, tempfile, re, shutil, hashlib
 from pathlib import Path
-from .engines import DIRECT, AIDER, OPENCODE
+from .engines import DIRECT, AIDER, OPENCODE, DIRECT_PROFILES
 from . import engine_policy as policy
 from . import engineering_harness as harness
 from . import v04_harness as v04
@@ -170,7 +170,12 @@ def run_container(job, phase, script, args, network):
     name = "dishari-" + job["id"] + "-" + phase
     nonce = uuid.uuid4().hex if phase == "generate" and script == DIRECT else None
     if nonce:
-        args = [*args, nonce]
+        profile=job.get("direct_profile","balanced")
+        settings={**DIRECT_PROFILES.get(profile,DIRECT_PROFILES["balanced"]),"timeout":job["timeout_seconds"]}
+        args = [*args, nonce, json.dumps(settings)]
+        event(job,"Direct generation configuration",profile=profile,**settings)
+        with LOCK:
+            job.pop("last_direct_status",None)
     cmd = ["docker", "run", "--rm", "-i", "--name", name, "--network", network,
            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g",
            "--pids-limit", "128", "--mount", "type=bind,source=" + str(ROOT/job["id"]) + ",target=/workspace",
@@ -197,7 +202,7 @@ def run_container(job, phase, script, args, network):
                         reader.seek(max(0, reader.tell()-24000))
                         tail = reader.read().decode(errors="replace")
                         if nonce:
-                            tail = "\n".join(line for line in tail.splitlines() if not line.startswith("NOVA_USAGE_" + nonce))
+                            tail = "\n".join(line for line in tail.splitlines() if not line.startswith(("NOVA_USAGE_" + nonce,"NOVA_DIRECT_" + nonce)))
                     with LOCK:
                         job["live_log"] = tail
                     if time.monotonic() >= deadline:
@@ -215,11 +220,37 @@ def run_container(job, phase, script, args, network):
             output.seek(max(0, output.tell()-24000))
             tail = output.read().decode(errors="replace")
             if nonce:
-                tail = "\n".join(line for line in tail.splitlines() if not line.startswith("NOVA_USAGE_" + nonce))
+                tail = "\n".join(line for line in tail.splitlines() if not line.startswith(("NOVA_USAGE_" + nonce,"NOVA_DIRECT_" + nonce)))
             with LOCK:
                 job.update(live_log=tail, container=None)
             elapsed = (time.monotonic()-started)*1000
             if nonce:
+                # Only the trusted worker knows this nonce. Keep bounded,
+                # sanitized provider completion evidence, not source or prompts.
+                try:
+                    output.seek(0)
+                    prefix=("NOVA_DIRECT_"+nonce+" ").encode()
+                    allowed={"context_budget_exceeded","output_truncated","output_limit_exceeded","invalid_structure","incomplete_project","invalid_python_syntax","unsafe_output_path","incomplete_stream","provider_timeout","provider_http_error","provider_memory","provider_model_unavailable","provider_unavailable","provider_error","validated_output"}
+                    for line in output:
+                        if not line.startswith(prefix) or len(line)>1024:
+                            continue
+                        data=json.loads(line[len(prefix):])
+                        status=data.get("status")
+                        if status not in allowed:
+                            continue
+                        evidence={"status":status,"model":job["model"],"engine_attempt":job.get("engine_attempts")}
+                        for key in ("attempt","context_tokens","output_limit","input_tokens","output_tokens","http_status"):
+                            value=data.get(key)
+                            if type(value) is int and 0<=value<=2000000:
+                                evidence[key]=value
+                        if data.get("done_reason") in ("length","stop"):
+                            evidence["done_reason"]=data["done_reason"]
+                        with LOCK:
+                            job.setdefault("direct_attempts",[]).append(evidence)
+                            job["last_direct_status"]=status
+                        event(job,"Direct generation: "+status,**evidence)
+                except Exception:
+                    event(job,"Direct generation diagnostic unavailable")
                 try:
                     from .cost_intelligence import record_worker_log
                     record_worker_log(output, nonce, job, elapsed, interrupted=code is None)
@@ -240,7 +271,8 @@ def generate(job, requirement):
     started, outcome = time.monotonic(), "failed"
     try:
         if run_container(job, "generate", script, [job["model"], requirement], "bridge") != 0:
-            raise RuntimeError(engine + " generation failed; inspect output")
+            reason=job.get("last_direct_status") if engine=="direct" else None
+            raise RuntimeError(engine + " generation failed" + (": "+reason if reason and reason!="validated_output" else "; inspect output"))
         outcome = "passed"
     finally:
         duration = (time.monotonic()-started)*1000
@@ -431,7 +463,8 @@ def _execute(job, requirement):
                 if job.get("cancel_requested"):
                     raise RuntimeError("Job cancelled")
                 if job["engine_attempts"] >= job["max_engine_attempts"]:
-                    raise RuntimeError("Generation attempt budget exhausted")
+                    last=job.get("last_generation_error")
+                    raise RuntimeError("Generation attempt budget exhausted"+(": "+last if last else "; inspect evaluation evidence"))
                 image = policy.image(engine, IMAGE)
                 generation_attempted = False
                 try:
@@ -451,10 +484,12 @@ def _execute(job, requirement):
                         attempt_prompt = prompt
                     generation_attempted = True
                     generate(job,attempt_prompt)
+                    job.pop("last_generation_error",None)
                     checkpoint("generation_completed")
                     return {}
                 except (RuntimeError, subprocess.TimeoutExpired) as exc:
                     event(job,"Generation engine failed",engine=engine,error=str(exc))
+                    job["last_generation_error"]=str(exc)[:500]
                     if job.get("cancel_requested"):
                         raise
                     checkpoint("generation_failed")
@@ -463,7 +498,7 @@ def _execute(job, requirement):
                     if generation_attempted and apply_model_switch(job,"generation_failed"):
                         candidates.insert(index,engine)
                     switch_reason = None
-            raise RuntimeError("Generation failed; compatible engines exhausted")
+            raise RuntimeError("Generation failed; compatible engines exhausted"+(": "+job["last_generation_error"] if job.get("last_generation_error") else "; inspect image availability"))
 
         def evaluation(state: State):
             if job["mode"] == "existing":
@@ -593,6 +628,8 @@ def start(req: Requirement):
                 (ROOT/ident).rmdir()
                 raise
         job["approval_id"] = req.approval_id
+        profile=os.getenv("DISHARI_DIRECT_PROFILE","balanced")
+        job["direct_profile"]=profile if profile in DIRECT_PROFILES else "balanced"
         if model_route:
             job["model_route"] = model_route
             job["initial_model"] = selected

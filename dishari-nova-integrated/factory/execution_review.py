@@ -1,6 +1,7 @@
 import os, json, re
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel, Field
+from typing import Literal
 from .review import authorize
 from . import codegen
 
@@ -14,9 +15,14 @@ class Settings(BaseModel):
     learning_capture: bool
     learning: bool
     rtf_timeout: int = Field(ge=10,le=600)
+    direct_profile: Literal["compact","balanced","extended"] | None = None
 
 def settings():
-    return {**{k:os.getenv(v)=="1" for k,v in FLAGS.items()},"rtf_timeout":int(os.getenv("DISHARI_RTF_TIMEOUT","90"))}
+    profile=os.getenv("DISHARI_DIRECT_PROFILE","balanced")
+    if profile not in codegen.DIRECT_PROFILES:
+        profile="balanced"
+    return {**{k:os.getenv(v)=="1" for k,v in FLAGS.items()},"rtf_timeout":int(os.getenv("DISHARI_RTF_TIMEOUT","90")),
+            "direct_profile":profile,"direct_profiles":codegen.DIRECT_PROFILES}
 
 @router.get("/settings")
 def get_settings(request: Request):
@@ -34,6 +40,8 @@ def set_settings(body: Settings, request: Request):
         for key,env in FLAGS.items():
             os.environ[env]="1" if getattr(body,key) else "0"
         os.environ["DISHARI_RTF_TIMEOUT"]=str(body.rtf_timeout)
+        if body.direct_profile is not None:
+            os.environ["DISHARI_DIRECT_PROFILE"]=body.direct_profile
     return settings()
 
 @router.get("/checkpoints/{ident}")

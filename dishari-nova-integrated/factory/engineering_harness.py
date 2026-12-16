@@ -43,9 +43,11 @@ def classify(message):
     message = message.lower()
     for category, terms in (
         ("timeout", ("timed out", "timeout")),
+        ("validation", ("output_truncated", "output_limit_exceeded", "invalid_structure", "incomplete_project", "invalid_python_syntax", "incomplete_stream", "context_budget_exceeded")),
+        ("integrity", ("unsafe_output_path",)),
         ("baseline", ("baseline",)),
         ("integrity", ("original tests", "symbolic links", "deletions")),
-        ("infrastructure", ("docker", "ollama", "github", "preflight")),
+        ("infrastructure", ("docker", "ollama", "github", "preflight", "provider_memory", "provider_http_error", "provider_model_unavailable", "provider_unavailable", "provider_error")),
         ("validation", ("unit tests", "compilation", "evaluation")),
     ):
         if any(term in message for term in terms):

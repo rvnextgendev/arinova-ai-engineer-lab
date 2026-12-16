@@ -226,9 +226,16 @@ def record_worker_log(output, nonce, job, elapsed_ms, interrupted=False):
     never source text or generated stdout as a usage claim from autonomous engines."""
     prefix = "NOVA_USAGE_" + nonce + " "
     starts, ends = set(), {}
+    context_refused = False
+    diagnostic_prefix = ("NOVA_DIRECT_" + nonce + " ").encode()
     # The only supported direct worker performs at most two requests.
     output.seek(0)
     for line in output:
+        if len(line)<=1024 and line.startswith(diagnostic_prefix):
+            try:
+                context_refused |= json.loads(line[len(diagnostic_prefix):]).get("status")=="context_budget_exceeded"
+            except (ValueError,AttributeError):
+                pass
         if len(line) > 1024 or not line.startswith(prefix.encode()):
             continue
         try:
@@ -243,6 +250,8 @@ def record_worker_log(output, nonce, job, elapsed_ms, interrupted=False):
         except (ValueError, KeyError, TypeError):
             continue
     if not starts:
+        if context_refused:
+            return
         record("ollama", job["model"], "codegen", None, None, elapsed_ms,
                "unknown", "worker_usage_unavailable", engine="direct", job_id=job["id"])
         return

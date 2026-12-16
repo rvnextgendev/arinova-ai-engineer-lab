@@ -173,10 +173,10 @@ def test_direct_worker_real_code_path_with_mocked_provider(tmp_path,monkeypatch,
     nonce=uuid.uuid4().hex
     monkeypatch.setattr(sys,"argv",["worker","test","Create calculator",nonce])
     outputs=iter([
-        {"message":{"content":"bad JSON"},"prompt_eval_count":45,"eval_count":7},
+        {"message":{"content":"bad JSON"},"done":True,"done_reason":"stop","prompt_eval_count":45,"eval_count":7},
         {"message":{"content":json.dumps({"files":[{"path":"calculator.py","content":"def add(a,b): return a+b\n"},
-             {"path":"test_calculator.py","content":"import unittest\nfrom calculator import add\nclass Test(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n"}]})},
-             "prompt_eval_count":70,"eval_count":30}
+             {"path":"test_calculator.py","content":"import unittest\nfrom calculator import add\nclass Test(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n"},{"path":"README.md","content":"Run python -m unittest discover -v."}]})},
+             "done":True,"done_reason":"stop","prompt_eval_count":70,"eval_count":30}
     ])
     monkeypatch.setattr(urllib.request,"urlopen",lambda *a,**kw:io.BytesIO(json.dumps(next(outputs)).encode()))
     # Run the trusted direct worker body in a temporary workspace, with no Docker/network.
