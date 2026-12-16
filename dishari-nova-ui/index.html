@@ -2,7 +2,73 @@
 *{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e2e8f0;font:15px system-ui}aside{position:fixed;width:230px;height:100vh;overflow-y:auto;background:#111c2d;padding:24px;border-right:1px solid #29374b}main{margin-left:230px;padding:32px;max-width:1400px}h1,h2{margin-top:0}small,p{color:#a5b4c8}nav button{display:block;width:100%;text-align:left;background:transparent;margin:6px 0}button,a.action{background:#087f79;color:white;border:0;border-radius:7px;padding:11px 15px;cursor:pointer;text-decoration:none}button:hover,nav button.active{background:#164e63}section,.tile{background:#142033;border:1px solid #29374b;border-radius:12px;padding:22px;margin-bottom:18px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}input,select,textarea{background:#0b1220;color:#e2e8f0;border:1px solid #40516a;border-radius:6px;padding:11px;width:100%;margin:7px 0 15px}label{display:block}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1220;padding:15px;border-radius:8px;max-height:440px;overflow:auto}a{color:#5eead4}.actions{display:flex;flex-wrap:wrap;gap:8px}.accent{color:#5eead4} [hidden]{display:none!important}@media(max-width:700px){aside{position:static;width:auto;height:auto;overflow:visible}nav{display:flex;flex-wrap:wrap}nav button{width:auto}main{margin:0;padding:16px}}
 html[data-theme="light"] body{background:#f1f5f9;color:#17243a}html[data-theme="light"] aside{background:#fff;border-color:#cbd5e1}html[data-theme="light"] section,html[data-theme="light"] .tile{background:#fff;border-color:#cbd5e1}html[data-theme="light"] small,html[data-theme="light"] p{color:#475569}html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea,html[data-theme="light"] pre{background:#f8fafc;color:#17243a;border-color:#94a3b8}html[data-theme="light"] nav button{color:#17243a}html[data-theme="light"] nav button:hover,html[data-theme="light"] nav button.active{background:#dbeafe;color:#174479}html[data-theme="light"] a,html[data-theme="light"] .accent{color:#087f79}html[data-theme="light"] a.action{color:white}
 html[data-theme="dark"]{color-scheme:dark}html[data-theme="light"]{color-scheme:light}
-</style><aside><h2 class="accent">DISHARI NOVA</h2><small>Universal Software Factory</small><label>Appearance<select id="novaTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label><p id="demoIdentity" role="status">Checking session…</p><button id="demoLogout" hidden>Sign out</button><nav id="nav" hidden></nav><p>Local engineering lab</p></aside><main id="factoryWorkspace" hidden><header><small>ENGINEERING WORKSPACE</small><h1 id="heading">Overview</h1><p id="connection" role="status">Checking API…</p><p id="roleNotice" hidden></p></header>
+/* Mission Control navigation: existing workspaces and APIs stay unchanged. */
+:root{--nova-sidebar:316px;--nova-rail-bg:#101b2c;--nova-rail-border:#29374b;--nova-rail-hover:#1c3044;--nova-rail-active:#124f52;--nova-rail-text:#e2e8f0;--nova-rail-muted:#a5b4c8;--nova-rail-accent:#5eead4}
+html[data-theme="light"]{--nova-rail-bg:#fff;--nova-rail-border:#d2dce5;--nova-rail-hover:#e8f1f4;--nova-rail-active:#d3ece9;--nova-rail-text:#17243a;--nova-rail-muted:#526477;--nova-rail-accent:#087f79}
+#novaSidebar{width:var(--nova-sidebar);height:100vh;height:100dvh;padding:0;display:flex;flex-direction:column;background:var(--nova-rail-bg);border-color:var(--nova-rail-border);color:var(--nova-rail-text);overflow:hidden;z-index:10;transition:width .18s ease}
+#factoryWorkspace{margin-left:var(--nova-sidebar);transition:margin-left .18s ease}
+.nova-sidebar-head{padding:16px 14px 10px;border-bottom:1px solid var(--nova-rail-border)}
+.nova-brand{display:flex;align-items:center;gap:10px}.nova-brandmark{display:grid;place-items:center;flex:0 0 36px;height:36px;background:#087f79;color:#fff;border-radius:10px;font-size:21px;font-weight:700}.nova-brand-copy{flex:1;min-width:0}.nova-brand-copy h2{font-size:16px;margin:0;letter-spacing:.03em}.nova-brand-copy small{font-size:11px}
+#novaCollapse,.nova-icon-button{background:transparent;color:var(--nova-rail-text);border:1px solid var(--nova-rail-border);border-radius:7px;padding:7px 9px;line-height:1.2}.nova-icon-button:hover,#novaCollapse:hover{background:var(--nova-rail-hover)}
+.nova-account{display:flex;gap:8px;align-items:center;margin-top:12px}.nova-account #demoIdentity{flex:1;margin:0;font-size:12px;overflow-wrap:anywhere}.nova-account #demoLogout{font-size:11px;padding:7px 9px;white-space:nowrap}
+.nova-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:13px;padding:3px;border-radius:9px;border:1px solid var(--nova-rail-border)}.nova-modes button{min-width:0;background:transparent;color:var(--nova-rail-muted);font-size:10.5px;font-weight:650;border-radius:6px;padding:7px 2px;line-height:1.25}.nova-modes button[aria-pressed=true]{background:var(--nova-rail-active);color:var(--nova-rail-text)}
+.nova-search-wrap{display:flex;align-items:center;gap:6px;margin-top:10px}.nova-search-wrap input{margin:0;font-size:12px;padding:9px;min-width:0;color:var(--nova-rail-text);border-color:var(--nova-rail-border)}.nova-search-wrap button{flex:none;font-size:11px}
+.nova-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:11px 12px 14px;flex:1;scrollbar-width:thin;scrollbar-color:var(--nova-rail-border) transparent}
+.nova-panel{padding:11px;margin-bottom:11px;background:var(--nova-rail-hover);border:1px solid var(--nova-rail-border);border-radius:10px}.nova-panel h3{font-size:12px;margin:0 0 8px;color:var(--nova-rail-text)}.nova-panel p{margin:4px 0;font-size:11px;color:var(--nova-rail-muted);line-height:1.45}.nova-panel select{font-size:11px;padding:7px;margin:4px 0 7px;border-color:var(--nova-rail-border);color:var(--nova-rail-text)}.nova-panel button{font-size:11px;padding:7px 8px}.nova-panel .nova-minor-btn{background:transparent;color:var(--nova-rail-text);border:1px solid var(--nova-rail-border)}
+.nova-panel-top{display:flex;justify-content:space-between;align-items:center;gap:8px}.nova-panel-top h3{margin:0}.nova-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}.nova-stat{min-width:0;background:var(--nova-rail-bg);border:1px solid var(--nova-rail-border);border-radius:7px;padding:7px}.nova-stat strong{display:block;font-size:16px;overflow-wrap:anywhere}.nova-stat span{font-size:10px;color:var(--nova-rail-muted)}
+.nova-job-title{font-weight:650;color:var(--nova-rail-text)!important;overflow-wrap:anywhere}.nova-job-id{font-family:ui-monospace,monospace;overflow-wrap:anywhere}.nova-job-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.nova-lifecycle{display:grid;gap:5px;margin-top:9px}.nova-step{display:flex;align-items:center;gap:6px;line-height:1.3;font-size:11px}.nova-step-dot{display:inline-block;border:1px solid var(--nova-rail-muted);width:8px;height:8px;border-radius:50%;flex:none}.nova-step[data-state="recorded"] .nova-step-dot{background:#0e9b80;border-color:#0e9b80}.nova-step[data-state="running"] .nova-step-dot{background:#eab308;border-color:#eab308}.nova-step[data-state="failed"] .nova-step-dot{background:#e11d48;border-color:#e11d48}.nova-step small{margin-left:auto;text-align:right;font-size:10px;color:var(--nova-rail-muted)}
+#nav{display:block;margin:0;padding:0}#nav button{margin:0;font:inherit}#nav .nova-group{margin:9px 0 3px}#nav .nova-group-toggle{display:flex;align-items:center;gap:7px;width:100%;padding:8px 5px;font-size:10.5px;color:var(--nova-rail-muted);font-weight:750;text-transform:uppercase;letter-spacing:.035em;border-radius:6px;background:transparent}#nav .nova-group-toggle:hover{background:var(--nova-rail-hover)}#nav .nova-group-count{margin-left:auto;letter-spacing:0;font-size:10px;font-weight:500}#nav .nova-group-chevron{font-size:11px}#nav .nova-items{display:grid;gap:2px}.nova-menu-row{display:flex;align-items:stretch;gap:2px;border-radius:7px}.nova-menu-row:hover{background:var(--nova-rail-hover)}#nav button.nova-page-button{display:flex;align-items:center;gap:9px;flex:1;min-width:0;width:auto;padding:9px 8px;font-size:12px;line-height:1.25;color:var(--nova-rail-text);background:transparent;border-radius:7px;text-align:left}#nav button.nova-page-button.active{background:var(--nova-rail-active);box-shadow:inset 3px 0 var(--nova-rail-accent);font-weight:700}#nav .nova-page-icon{display:grid;place-items:center;width:18px;flex:none;height:18px;font-size:13px;font-weight:700;color:var(--nova-rail-accent);border:1px solid var(--nova-rail-border);border-radius:5px}#nav .nova-page-label{min-width:0;overflow-wrap:anywhere}#nav button.nova-pin{display:grid;place-items:center;width:26px;flex:none;background:transparent;color:var(--nova-rail-muted);border-radius:6px;font-size:12px;padding:3px}#nav button.nova-pin[aria-pressed=true]{color:var(--nova-rail-accent)}#nav button.nova-pin:hover{background:var(--nova-rail-hover)}
+.nova-sidebar-foot{padding:10px 14px;border-top:1px solid var(--nova-rail-border)}.nova-services{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}.nova-service{font-size:10px;color:var(--nova-rail-muted);display:flex;align-items:center;gap:4px}.nova-service i{width:7px;height:7px;border:1px solid var(--nova-rail-muted);border-radius:50%;display:inline-block}.nova-service[data-state="ready"] i{background:#0e9b80;border-color:#0e9b80}.nova-service[data-state="unavailable"] i{background:#e11d48;border-color:#e11d48}.nova-sidebar-foot p{font-size:10px;margin:6px 0;color:var(--nova-rail-muted)}.nova-theme-row{display:flex;gap:7px;align-items:center;font-size:11px;margin-top:8px}.nova-theme-row select{font-size:11px;margin:0;padding:6px;flex:1;min-width:0}
+#novaSidebar button:focus-visible,#novaSidebar input:focus-visible,#novaSidebar select:focus-visible{outline:2px solid var(--nova-rail-accent);outline-offset:2px}
+html[data-nova-compact="true"]{--nova-sidebar:72px}html[data-nova-compact="true"] .nova-rail-copy,html[data-nova-compact="true"] .nova-panel,html[data-nova-compact="true"] .nova-sidebar-foot,html[data-nova-compact="true"] .nova-pin,html[data-nova-compact="true"] .nova-group-toggle{display:none!important}html[data-nova-compact="true"] .nova-sidebar-head{padding:12px 6px}html[data-nova-compact="true"] .nova-brand{flex-direction:column}html[data-nova-compact="true"] #novaCollapse{width:48px}html[data-nova-compact="true"] .nova-scroll{padding:8px}html[data-nova-compact="true"] .nova-page-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}html[data-nova-compact="true"] #nav button.nova-page-button{justify-content:center;padding:9px 4px}html[data-nova-compact="true"] #nav .nova-page-icon{width:26px;height:26px;font-size:16px}html[data-nova-compact="true"] #nav .nova-group{margin:4px 0}
+@media(max-width:800px){#novaSidebar{position:static;width:100%;height:auto;max-height:82vh;transition:none}#factoryWorkspace{margin-left:0;transition:none;padding:18px}html[data-nova-compact="true"]{--nova-sidebar:100%}html[data-nova-compact="true"] #novaSidebar{width:100%;height:auto}html[data-nova-compact="true"] .nova-brand{flex-direction:row}html[data-nova-compact="true"] #nav{display:flex;flex-wrap:wrap;gap:4px}html[data-nova-compact="true"] #nav .nova-items{display:flex;flex-wrap:wrap;gap:3px}#novaSidebar .nova-scroll{max-height:58vh}}
+@media(prefers-reduced-motion:reduce){#novaSidebar,#factoryWorkspace{transition:none}}
+
+</style><aside id="novaSidebar" aria-label="Software Factory navigation">
+  <div class="nova-sidebar-head">
+    <div class="nova-brand">
+      <span class="nova-brandmark" aria-hidden="true">N</span>
+      <div class="nova-brand-copy nova-rail-copy"><h2 class="accent">DISHARI NOVA</h2><small>Software Factory · Mission Control</small></div>
+      <button type="button" id="novaCollapse" aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded="true">«</button>
+    </div>
+    <div class="nova-account nova-rail-copy"><p id="demoIdentity" role="status">Checking session…</p><button id="demoLogout" hidden>Sign out</button></div>
+    <div id="novaNavigationControls" class="nova-rail-copy" hidden>
+      <div class="nova-modes" role="group" aria-label="Navigation mode">
+        <button type="button" data-mode="workspace" aria-pressed="false">My Workspace</button>
+        <button type="button" data-mode="mission" aria-pressed="false">Mission Control</button>
+        <button type="button" data-mode="all" aria-pressed="false">All Studios</button>
+      </div>
+      <div class="nova-search-wrap"><input type="search" id="novaMenuSearch" placeholder="Search studios · Ctrl+K" aria-label="Search authorized studios" autocomplete="off"><button type="button" class="nova-icon-button" id="novaClearSearch" aria-label="Clear search" title="Clear search">×</button></div>
+    </div>
+  </div>
+  <div class="nova-scroll">
+    <div id="novaActivity" class="nova-panel" hidden>
+      <div class="nova-panel-top"><h3 id="novaActivityTitle">Live activity</h3><button type="button" class="nova-minor-btn" id="novaRefreshActivity" aria-label="Refresh activity">↻</button></div>
+      <div id="novaActivityStats" class="nova-stats"></div><p id="novaActivityState" role="status">Waiting for data…</p>
+    </div>
+    <div id="missionDock" class="nova-panel" hidden>
+      <h3>Active job &amp; lifecycle</h3>
+      <div id="missionAdminControls" hidden>
+        <label for="missionJobSelect" class="nova-rail-copy"><small>Track a job</small></label>
+        <select id="missionJobSelect" aria-label="Track a job"><option value="">No job selected</option></select>
+        <p id="missionJobTitle" class="nova-job-title">No job selected</p>
+        <p id="missionJobId" class="nova-job-id"></p>
+        <p id="missionJobStatus"></p>
+        <div id="missionSteps" class="nova-lifecycle"></div>
+        <p id="missionNextAction"></p>
+        <div class="nova-job-actions"><button type="button" class="nova-minor-btn" id="missionHistory">Load job history</button><button type="button" id="missionOpenJob" disabled>Open evidence</button></div>
+        <p id="missionHistoryStatus" role="status"></p>
+      </div>
+      <p id="missionRoleNote" hidden>Assigned lifecycle studios only. Individual job history and live approvals require admin.</p>
+    </div>
+    <nav id="nav" aria-label="Authorized studios" hidden></nav>
+  </div>
+  <div class="nova-sidebar-foot" id="novaSidebarFooter" hidden>
+    <div id="novaHealthPanel" hidden><div class="nova-panel-top"><small>Service readiness</small><button type="button" class="nova-icon-button" id="novaCheckServices" title="Check services" aria-label="Check services">Check</button></div><div class="nova-services" id="novaServiceStates"></div><p id="novaServiceStatus" role="status">Run a live check.</p></div>
+    <label class="nova-theme-row">Appearance<select id="novaTheme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+  </div>
+</aside>
+<main id="factoryWorkspace" hidden><header><small>ENGINEERING WORKSPACE</small><h1 id="heading">Overview</h1><p id="connection" role="status">Checking API…</p><p id="roleNotice" hidden></p></header>
 <div data-page="Overview"><div class="grid"><div class="tile"><h2>4</h2>Engineering scenarios</div><div class="tile"><h2>2</h2>Model providers</div><div class="tile"><h2>Local</h2>Execution mode</div></div><section><h2>Quick access</h2><div class="actions"><button onclick="show('Skill Studio');loadSkillCatalog()">Open Skill Studio</button><button onclick="show('GitHub Autonomy')">Open GitHub Autonomy</button><button onclick="show('Failure Studio')">Open Failure Studio</button></div></section><section><h2>Start engineering</h2><div class="grid" id="scenarios"></div></section><section><h2>Project portfolio</h2><button onclick="refreshProjects()">Refresh projects</button><pre id="portfolio">Not loaded</pre></section></div>
 <div data-page="Engineering" hidden><section><h2>Requirements &amp; approval</h2><label>Project name<input id="pn"></label><label>Scenario<select id="sc"><option value="traditional">Traditional application</option><option value="legacy">Legacy modernization</option><option value="ai">AI application</option><option value="upgrade">Incremental upgrade</option></select></label><label>Business requirements<textarea id="rq" rows="5"></textarea></label><div class="actions"><button onclick="createProject()">Create plan</button><button onclick="decision(true)">Approve</button><button onclick="decision(false)">Reject</button><button onclick="refreshProjects()">History</button></div><label>Workflow provider<select id="workflow"><option>local</option><option>dry_run</option></select></label><button onclick="runPlan()">Run approved checks</button><pre id="studio" aria-live="polite">Create a project first.</pre></section></div>
 <div data-page="Requirement Approval &amp; Execution" hidden><section><iframe title="Requirement Approval Studio" data-src="/requirement-review" src="about:blank" style="width:100%;height:85vh;border:0" id="approvalFrame"></iframe></section></div>
@@ -168,8 +234,151 @@ function addFallbackControls(item,record){
 <script>
 const $=id=>document.getElementById(id);let pid;
 const pages=['Overview','DevOps & Release Management','Engineering','Requirement Approval & Execution','Execution Settings & Recovery','Application Showcase','AI Assistant','Non-AI App','Providers','Quality & Delivery','Observability & Cost Intelligence','Management','Implementation Tracker','Engineering Intelligence','Agent Studio','Enterprise Integrations','Code Generation','GitHub Autonomy','Skill Studio','Failure Studio'];
-function show(page){if(window.novaAllowed&&!window.novaAllowed.includes('*')&&!window.novaAllowed.includes(page))return;const embedded={'Requirement Approval & Execution':'approvalFrame','Execution Settings & Recovery':'recoveryFrame','Observability & Cost Intelligence':'observabilityFrame'}[page];if(embedded){const f=$(embedded);if(f&&f.getAttribute('src')==='about:blank')f.src=f.dataset.src;}if(page==='Enterprise Integrations'){const frame=$('enterpriseFrame');if(frame&&frame.getAttribute('src')==='about:blank')frame.src=frame.dataset.src;}document.querySelectorAll('[data-page]').forEach(x=>x.hidden=x.dataset.page!==page);$('heading').textContent=page;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.textContent===page))}
-for(const p of pages){const b=document.createElement('button');b.textContent=p;b.onclick=()=>show(p);$('nav').append(b)}
+function show(page){if(!pages.includes(page)||!window.novaAllowed||(!window.novaAllowed.includes('*')&&!window.novaAllowed.includes(page)))return;const embedded={'Requirement Approval & Execution':'approvalFrame','Execution Settings & Recovery':'recoveryFrame','Observability & Cost Intelligence':'observabilityFrame'}[page];if(embedded){const f=$(embedded);if(f&&f.getAttribute('src')==='about:blank')f.src=f.dataset.src;}if(page==='Enterprise Integrations'){const frame=$('enterpriseFrame');if(frame&&frame.getAttribute('src')==='about:blank')frame.src=frame.dataset.src;}document.querySelectorAll('[data-page]').forEach(x=>x.hidden=x.dataset.page!==page);$('heading').textContent=page;novaNavigation.onPage(page)}
+// Role-scoped navigation; no permissions are granted by presentation preferences.
+const novaNavigation=(()=>{
+ const ALL=[['Plan & requirements',['Engineering','Requirement Approval & Execution','Application Showcase']],['Build & intelligence',['Code Generation','GitHub Autonomy','Engineering Intelligence','Agent Studio','Skill Studio']],['Applications',['AI Assistant','Non-AI App']],['Quality & release',['Quality & Delivery','DevOps & Release Management','Failure Studio','Execution Settings & Recovery']],['Monitor & integrate',['Observability & Cost Intelligence','Providers','Enterprise Integrations']],['Management',['Management','Implementation Tracker']]];
+ const MISSION=[['Requirement & planning',['Engineering','Requirement Approval & Execution','Application Showcase','Management','Implementation Tracker']],['Development',['Code Generation','GitHub Autonomy','Engineering Intelligence','Agent Studio','AI Assistant','Non-AI App']],['Validation',['Quality & Delivery','Execution Settings & Recovery']],['Git delivery & release simulation',['DevOps & Release Management','Enterprise Integrations']],['Continuous operations',['Observability & Cost Intelligence','Providers','Skill Studio','Failure Studio']]];
+ const PRIORITY={admin:['Requirement Approval & Execution','Code Generation','Quality & Delivery','Observability & Cost Intelligence','Execution Settings & Recovery'],manager:['Requirement Approval & Execution','Engineering','Management','Quality & Delivery','Observability & Cost Intelligence'],developer:['Code Generation','Engineering Intelligence','Agent Studio','Skill Studio','Observability & Cost Intelligence'],qa:['Quality & Delivery','Observability & Cost Intelligence','Implementation Tracker'],devops:['DevOps & Release Management','Observability & Cost Intelligence','Providers','Enterprise Integrations'],management:['Management','Observability & Cost Intelligence','Implementation Tracker'],release:['DevOps & Release Management','Quality & Delivery','Observability & Cost Intelligence']};
+ const ICONS=['⌂','⇧','▤','✓','↺','◫','✦','▥','⚙','✓','⌁','▦','☷','◇','✳','↔','‹›','⇄','✧','!'];
+ const IDS=/^[a-f0-9]{32}$/;let user=null,allowed=[],prefs={mode:'all',pins:[],recent:[],closed:[],compact:false},key='',activePage='Overview',summary=null,selected='',history=[],lastWatched='',busy=false,refreshQueued=false,autoPick=true,healthBusy=false;
+ const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+ const permitted=p=>allowed.includes(p);
+ const admin=()=>user&&(user.role==='admin'||!user.enabled);
+ const getStored=(k,def)=>{try{return JSON.parse(localStorage.getItem(k))||def}catch(_){return def}};
+ const save=()=>{try{localStorage.setItem(key,JSON.stringify(prefs))}catch(_){}};
+ const fmt=n=>Number.isFinite(n)?n.toLocaleString():'Unavailable';
+ const observed=t=>Number.isFinite(t)?new Date(t*1000).toLocaleTimeString():'Not recorded';
+ function mode(value){if(!['workspace','mission','all'].includes(value))return;prefs.mode=value;$('novaMenuSearch').value='';save();render();if(value==='mission')refreshActivity()}
+ function toggleCompact(value){prefs.compact=value;document.documentElement.dataset.novaCompact=String(value);$('novaCollapse').setAttribute('aria-expanded',String(!value));$('novaCollapse').setAttribute('aria-label',value?'Expand sidebar':'Collapse sidebar');$('novaCollapse').title=value?'Expand sidebar':'Collapse sidebar';$('novaCollapse').textContent=value?'»':'«';save();render()}
+ function cleanList(value){return Array.isArray(value)?[...new Set(value.filter(x=>permitted(x)&&x!=='Overview'))].slice(0,20):[]}
+ function row(page){
+   const r=node('div','nova-menu-row');const b=node('button','nova-page-button');b.type='button';b.dataset.pageLink=page;b.title=page;b.setAttribute('aria-label',page);
+   const ico=node('span','nova-page-icon',ICONS[pages.indexOf(page)]||'·');ico.setAttribute('aria-hidden','true');b.append(ico,node('span','nova-page-label',page));b.classList.toggle('active',page===activePage);if(page===activePage)b.setAttribute('aria-current','page');b.onclick=()=>{show(page);[...$('nav').querySelectorAll('[data-page-link]')].find(x=>x.dataset.pageLink===page)?.focus()};r.append(b);
+   if(page!=='Overview'){
+    const pin=node('button','nova-pin',prefs.pins.includes(page)?'★':'☆');pin.type='button';pin.title=(prefs.pins.includes(page)?'Unpin ':'Pin ')+page;pin.setAttribute('aria-label',pin.title);pin.setAttribute('aria-pressed',String(prefs.pins.includes(page)));pin.onclick=()=>{prefs.pins=prefs.pins.includes(page)?prefs.pins.filter(x=>x!==page):[...prefs.pins,page];save();render();const next=[...$('nav').querySelectorAll('.nova-pin')].find(x=>x.getAttribute('aria-label')===(prefs.pins.includes(page)?'Unpin ':'Pin ')+page);next?.focus()};r.append(pin)
+   }return r;
+ }
+ function groups(){
+   if(prefs.mode==='mission')return MISSION;
+   if(prefs.mode==='all')return ALL;
+   return [['Pinned studios',prefs.pins],['Recent studios',prefs.recent.slice(0,5)],['Role workspace',PRIORITY[user.role]||PRIORITY.admin],['Other authorized studios',pages.filter(p=>p!=='Overview')]];
+ }
+ function render(){
+   if(!user)return;
+   const query=$('novaMenuSearch').value.trim().toLocaleLowerCase(),searching=!!query,compact=prefs.compact;
+   $('novaActivity').hidden=compact||searching;
+   $('missionDock').hidden=compact||searching||prefs.mode!=='mission';
+   document.querySelectorAll('.nova-modes [data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===prefs.mode)));
+   const nav=$('nav'),used=new Set();nav.replaceChildren();
+   if(permitted('Overview')&&(!query||'overview'.includes(query))){nav.append(row('Overview'));used.add('Overview')}
+   const listing=searching||compact?[['Search results',pages]]:groups();
+   for(const [title,items] of listing){
+    const available=items.filter(p=>permitted(p)&&!used.has(p)&&(!query||p.toLowerCase().includes(query)));if(!available.length)continue;
+    available.forEach(p=>used.add(p));const group=node('div','nova-group'),groupKey=prefs.mode+':'+title;
+    const heading=node('button','nova-group-toggle');heading.type='button';heading.append(node('span','',title),node('span','nova-group-count',String(available.length)),node('span','nova-group-chevron','⌄'));
+    const content=node('div','nova-items');content.id='novaGroup'+nav.children.length;
+    const open=searching||compact||!prefs.closed.includes(groupKey);heading.setAttribute('aria-expanded',String(open));heading.setAttribute('aria-controls',content.id);heading.lastChild.textContent=open?'⌄':'›';heading.hidden=searching||compact;
+    heading.onclick=()=>{prefs.closed=open?Array.from(new Set([...prefs.closed,groupKey])):prefs.closed.filter(x=>x!==groupKey);save();render();[...nav.querySelectorAll('.nova-group-toggle')].find(b=>b.firstChild?.textContent===title)?.focus()};
+    available.forEach(p=>content.append(row(p)));content.hidden=!open;group.append(heading,content);nav.append(group);
+   }
+   if(!used.size)nav.append(node('p','', 'No matching authorized studios.'));
+ }
+ function onPage(page){
+   if(!permitted(page))return;
+   activePage=page;if(page!=='Overview'){prefs.recent=[page,...prefs.recent.filter(p=>p!==page)].slice(0,8)}
+   // Keep the selected studio visible even if its category was previously closed.
+   for(const [title,items] of groups())if(items.includes(page))prefs.closed=prefs.closed.filter(x=>x!==prefs.mode+':'+title);
+   if($('novaMenuSearch').value&&!page.toLowerCase().includes($('novaMenuSearch').value.trim().toLowerCase()))$('novaMenuSearch').value='';
+   save();render();
+ }
+ function stats(values){$('novaActivityStats').replaceChildren(...values.map(([label,value])=>{const a=node('div','nova-stat');a.append(node('strong','',value),node('span','',label));return a}))}
+ function clearDock(){
+   $('missionJobTitle').textContent='No job selected';$('missionJobId').textContent='';$('missionJobStatus').textContent='';$('missionSteps').replaceChildren();$('missionNextAction').textContent='';$('missionOpenJob').disabled=true;
+ }
+ function buildJobOptions(){
+   const all=new Map();[...(summary?.session_jobs||[]),...history].forEach(j=>{if(IDS.test(j.id)&&!all.has(j.id))all.set(j.id,j)});
+   if(summary?.selected_job&&!all.has(summary.selected_job.id))all.set(summary.selected_job.id,summary.selected_job);
+   if(selected&&!all.has(selected))all.set(selected,{id:selected,repository:'Selected job',status:'Looking up'});
+   const select=$('missionJobSelect');select.replaceChildren(new Option('No job selected',''),...Array.from(all.values()).map(j=>new Option((j.repository||'Local project')+' · '+(j.status||'Unknown')+(j.archived?' · archived':''),j.id)));
+   select.value=selected;
+ }
+ function renderJob(j){
+   if(!j){clearDock();if(selected)$('missionJobTitle').textContent='Selected job unavailable';return}
+   $('missionJobTitle').textContent=j.repository||'Local project';$('missionJobId').textContent=j.id;
+   $('missionJobStatus').textContent=(j.archived?'Archived · ':'')+(j.status||'Unknown')+' · '+(j.stage||'Stage not recorded')+(Number.isFinite(j.elapsed_seconds)?' · '+Math.round(j.elapsed_seconds)+'s':'');
+   const running=['running','queued','pending','delivering'].includes(j.status);
+   const build=j.stage==='generate'&&running?'Generating':j.validation==='passed'?'Validation evidence recorded':j.stage==='preflight'&&running?'Preflight':j.status==='failed'?'See failure evidence':'Not recorded';
+   const validation=j.stage==='evaluate'||j.stage==='acceptance'? (running?'Evaluating':j.validation||'Not recorded') :j.validation||'Not recorded';
+   const delivery=j.status==='delivered'?'Git pushed':j.status==='delivering'?'Git delivery running':j.status==='delivery_failed'?'Git delivery failed':j.status==='passed'?'Awaiting optional push':'Not recorded';
+   const rows=[['Requirement',j.approval_recorded?'Approval recorded':'Approval not recorded',j.approval_recorded?'recorded':'unknown'],['Development',build,build==='Generating'||build==='Preflight'?'running':build==='Validation evidence recorded'?'recorded':'unknown'],['Validation',validation,validation==='passed'?'recorded':validation==='failed'?'failed':validation==='Evaluating'?'running':'unknown'],['Git delivery',delivery,j.status==='delivered'?'recorded':j.status==='delivering'?'running':j.status==='delivery_failed'?'failed':'unknown']];
+   $('missionSteps').replaceChildren(...rows.map(([label,value,state])=>{const r=node('div','nova-step');r.dataset.state=state;r.append(node('i','nova-step-dot'),node('span','',label),node('small','',value));return r}));
+   $('missionNextAction').textContent=j.archived?'Archived evidence is read-only.':running?'Next: monitor execution and evidence.':j.status==='clarification_required'?'Next: resolve the requirements clarification in Approval Studio.':j.status==='failed'||j.status==='delivery_failed'?'Next: inspect failure evidence before retrying.':j.status==='passed'?'Next: review results before optional Git delivery.':j.status==='delivered'?'Next: inspect Git delivery evidence.':'Next: inspect the recorded job evidence.';
+   $('missionOpenJob').disabled=!permitted('Requirement Approval & Execution');
+ }
+ function readWatch(){try{const v=sessionStorage.getItem('novaLastJob');return IDS.test(v||'')?v:''}catch(_){return ''}}
+ function chooseJob(id){autoPick=false;selected=IDS.test(id)?id:'';lastWatched=selected;try{if(selected)sessionStorage.setItem('novaLastJob',selected);else sessionStorage.removeItem('novaLastJob')}catch(_){}clearDock();if(selected){$('missionJobTitle').textContent='Looking up job…'}refreshActivity()}
+ async function json(url){const r=await fetch(url,{cache:'no-store'});if(r.status===401){location.replace('/login');throw Error('Session ended')}if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+ async function refreshActivity(){
+   if(!user||document.hidden)return;if(busy){refreshQueued=true;return}busy=true;$('novaRefreshActivity').disabled=true;
+   try{
+    if(admin()){
+      const watch=readWatch();if(watch&&watch!==lastWatched){selected=watch;lastWatched=watch;autoPick=false}
+      const requested=selected,list=await json('/api/mission-control/summary'+(requested?'?selected='+encodeURIComponent(requested):''));
+      // Ignore superseded selections; next poll picks up the newest job.
+      if(selected!==requested){refreshQueued=true;return}
+      summary=list;stats([['Active jobs',fmt(list.active_jobs)],['Pending approvals',fmt(list.pending_approvals)]]);
+      $('novaActivityState').textContent='Local counts · '+observed(list.observed_at);
+      if(!selected&&autoPick&&list.session_jobs?.length){selected=list.session_jobs[0].id;lastWatched=selected;autoPick=false}
+      buildJobOptions();
+      const j=(list.selected_job?.id===selected?list.selected_job:null)||list.session_jobs?.find(x=>x.id===selected);
+      renderJob(j);
+    }else{
+      const d=await json('/api/cost-intelligence/role-summary'),v=[];
+      if(d.quality?.codegen)v.push(['Passed jobs',fmt(d.quality.codegen.passed)],['Failed jobs',fmt(d.quality.codegen.failed)]);
+      if(d.cost){const t=d.cost.totals;v.push(['Priced records',fmt(t.priced_calls)],['Usage records',fmt(t.calls)])}
+      if(d.models)v.push(['Recorded model rows',fmt(d.models.length)]);
+      if(d.phases)v.push(['Phase evidence records',fmt(d.phases.reduce((n,x)=>n+(Number(x.count)||0),0))]);
+      stats(v);$('novaActivityState').textContent='Shared local aggregates · '+new Date().toLocaleTimeString();
+    }
+   }catch(e){summary=null;stats([]);clearDock();$('novaActivityState').textContent='Activity unavailable · '+e.message}
+   finally{busy=false;$('novaRefreshActivity').disabled=false;if(refreshQueued){refreshQueued=false;queueMicrotask(refreshActivity)}}
+ }
+ async function loadHistory(){
+   if(!admin())return;$('missionHistory').disabled=true;$('missionHistoryStatus').textContent='Loading recorded history…';
+   try{const data=await json('/api/codegen/jobs');history=data.jobs.filter(j=>IDS.test(j.id));buildJobOptions();$('missionHistoryStatus').textContent=history.length+' recent records · choose a job';if(!selected&&history.length)chooseJob(history[0].id)}
+   catch(e){$('missionHistoryStatus').textContent='History unavailable · '+e.message}
+   finally{$('missionHistory').disabled=false}
+ }
+ function renderHealth(checks){
+   const target=$('novaServiceStates');target.replaceChildren();
+   for(const [name,label] of [['factory','API'],['docker_daemon','Docker'],['ollama','Ollama']]){
+    const raw=checks?.[name],value=raw||'Not checked',n=node('span','nova-service');n.title=label+': '+value;n.dataset.state=['ready','passed','available'].includes(value)?'ready':value==='Not checked'?'unknown':'unavailable';n.append(node('i'),node('span','',label+' '+value.replaceAll('_',' ')));target.append(n)
+   }
+ }
+ async function checkServices(){
+   if(!user||(!admin()&&!user.observability_scopes?.includes('health'))||healthBusy)return;
+   healthBusy=true;$('novaCheckServices').disabled=true;$('novaServiceStatus').textContent='Checking local services…';renderHealth();
+   try{const d=await json('/api/cost-intelligence/'+(admin()?'health':'role-health'));renderHealth(d.checks);$('novaServiceStatus').textContent='Checked '+observed(d.checked_at)}
+   catch(e){$('novaServiceStatus').textContent='Health unavailable · '+e.message;renderHealth()}
+   finally{healthBusy=false;$('novaCheckServices').disabled=false}
+ }
+ function init(u){
+   user=u;allowed=pages.filter(p=>u.menus.includes('*')||u.menus.includes(p));key='nova-nav-v1:'+String(u.username||'local-sandbox')+':'+String(u.role||'admin');
+   const saved=getStored(key,{});prefs={mode:['workspace','mission','all'].includes(saved.mode)?saved.mode:(admin()?'mission':'workspace'),pins:cleanList(saved.pins),recent:cleanList(saved.recent),closed:Array.isArray(saved.closed)?saved.closed.filter(x=>typeof x==='string').slice(0,50):[],compact:saved.compact===true};
+   $('novaNavigationControls').hidden=false;$('novaSidebarFooter').hidden=false;$('nav').hidden=false;$('novaActivityTitle').textContent=admin()?'Live local activity':'Permitted live evidence';
+   $('missionAdminControls').hidden=!admin();$('missionRoleNote').hidden=admin();$('novaHealthPanel').hidden=!(admin()||u.observability_scopes?.includes('health'));
+   if(admin()){selected=readWatch();lastWatched=selected;autoPick=!selected}
+   document.querySelectorAll('.nova-modes [data-mode]').forEach(b=>b.onclick=()=>mode(b.dataset.mode));
+   $('novaCollapse').onclick=()=>toggleCompact(!prefs.compact);$('novaMenuSearch').oninput=()=>render();$('novaClearSearch').onclick=()=>{$('novaMenuSearch').value='';render();$('novaMenuSearch').focus()};
+   $('novaRefreshActivity').onclick=refreshActivity;$('missionJobSelect').onchange=()=>chooseJob($('missionJobSelect').value);$('missionHistory').onclick=loadHistory;$('novaCheckServices').onclick=checkServices;
+   $('missionOpenJob').onclick=()=>{if(!admin()||!IDS.test(selected))return;try{sessionStorage.setItem('novaLastJob',selected)}catch(_){}show('Requirement Approval & Execution');try{const frame=$('approvalFrame');if(typeof frame?.contentWindow?.watch==='function')frame.contentWindow.watch(selected)}catch(_){}};
+   document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(prefs.compact)toggleCompact(false);$('novaMenuSearch').focus();$('novaMenuSearch').select()}else if(e.key==='Escape'&&document.activeElement===$('novaMenuSearch')){$('novaMenuSearch').value='';render()}});
+   renderHealth();toggleCompact(prefs.compact);refreshActivity();setInterval(refreshActivity,12000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshActivity()});
+ }
+ return {init,onPage};
+})();
+
 for(const [v,n] of [['traditional','Create application'],['legacy','Modernize legacy'],['ai','Create AI application'],['upgrade','Incremental upgrade']]){const b=document.createElement('button');b.textContent=n;b.onclick=()=>{$('sc').value=v;show('Engineering')};$('scenarios').append(b)}
 async function request(url,opts,out){out.textContent='Running…';try{const r=await fetch(url,opts);const j=await r.json();out.textContent=(r.ok?'':'HTTP '+r.status+'\n')+JSON.stringify(j,null,2);return r.ok?j:null}catch(e){out.textContent=String(e);return null}}
 async function loadSkillCatalog(){const j=await request('/api/skill-intelligence/catalog',{},$('skillCatalog'));if(Array.isArray(j)){$('skillName').replaceChildren();for(const skill of j){const o=document.createElement('option');o.value=o.textContent=skill.name;$('skillName').append(o)}}}
@@ -200,19 +409,18 @@ function initLiveWorkspace(){loadProviders();refreshProjects();loadHealth();}
 (()=>{const menus=[["Pipeline Studio","Build and CI","GitHub Actions · build #104"],["Environment Management","DEV → QA → UAT → Staging → PROD","Five configured sample environments"],["Artifact Registry","Immutable artifact","employee-api:1.2.0 · sample digest"],["Release Approval","Manager and release gates","UAT business approval required"],["Deployment Monitor","Stage progression","DEV and QA passed"],["Rollback & Recovery","Previous stable release","employee-api:1.1.9"],["Infrastructure Studio","Infrastructure as Code","Terraform · AWS / Azure / local"],["Security & Compliance","Security gates","Dependency scan · SBOM · container scan"],["Configuration Studio","Environment configuration","Secret references only · no credentials"],["Cost & Metrics","Delivery metrics","Deployment frequency · lead time · recovery"],["Failure & Learning","Deployment learning","Sample migration failure → SQL skill"]];const stages=['DEV','QA','UAT','Staging','Production'];let stage=2,failed=false,tab=0,version='1.2.0',events=['Sample build and QA passed'];const el=id=>document.getElementById(id);function render(){el('devopsTitle').textContent=menus[tab][0];el('devopsDescription').textContent=menus[tab][1]+' — '+menus[tab][2];el('devopsStages').replaceChildren(...stages.map((n,i)=>{let d=document.createElement('div');d.className='tile';d.textContent=n+' — '+(i<stage?'Passed':i===stage?(failed?'Failed':'Awaiting approval'):'Pending');return d}));el('devopsEvidence').textContent=JSON.stringify({simulation:true,provider:el('devopsProvider').value,strategy:el('devopsStrategy').value,artifact:'employee-api:'+version,stage:stages[stage]||'Complete',events},null,2)}window.novaDevopsTab=i=>{tab=i;render()};window.novaDevopsAction=a=>{if(a==='reset'){stage=2;failed=false;version='1.2.0';events=['Sample build and QA passed']}else if(a==='approve'&&!failed&&stage<5){events.push('Simulated approval and promotion: '+stages[stage]);stage++}else if(a==='fail'&&stage<5){failed=true;events.push('Simulated failure: '+stages[stage])}else if(a==='rollback'){version='1.1.9';stage=0;failed=false;events.push('Simulated rollback to previous stable artifact; promotion gates reset')}render()};el('devopsProvider').onchange=render;el('devopsStrategy').onchange=render;render()})();
 </script><script>
 (async()=>{
- function reveal(){document.getElementById('nav').hidden=false;document.getElementById('factoryWorkspace').hidden=false;show('Overview')}
+ function reveal(u){document.getElementById('factoryWorkspace').hidden=false;novaNavigation.init(u);show('Overview')}
  function sessionError(){document.getElementById('demoIdentity').textContent='Session validation unavailable. Reload to retry.'}
  try{
   const r=await fetch('/api/demo-auth/me',{cache:'no-store'});
   if(r.status===401){location.replace('/login');return}
   if(!r.ok){sessionError();return}
   const u=await r.json();
-  if(!u.enabled){window.novaAllowed=['*'];document.getElementById('demoIdentity').textContent='Local sandbox · login disabled';reveal();initLiveWorkspace();return}
+  if(!u.enabled){window.novaAllowed=['*'];document.getElementById('demoIdentity').textContent='Local sandbox · login disabled';reveal({...u,role:'admin',username:'local-sandbox',menus:['*']});initLiveWorkspace();return}
   if(!Array.isArray(u.menus)){sessionError();return}
   window.novaAllowed=u.menus;
   document.getElementById('demoIdentity').textContent=u.username+' · '+u.role+(u.role==='admin'?' · live local workflows':' · scoped access');
   const b=document.getElementById('demoLogout');b.hidden=false;b.onclick=async()=>{try{const r=await fetch('/api/demo-auth/logout',{method:'POST'});if(r.ok||r.status===401)location.replace('/login');else document.getElementById('demoIdentity').textContent='Sign out failed. Retry.'}catch(e){document.getElementById('demoIdentity').textContent='Sign out failed. Retry.'}};
-  document.querySelectorAll('nav button').forEach(b=>b.hidden=!u.menus.includes('*')&&!u.menus.includes(b.textContent));
   if(u.role!=='admin'){
     document.querySelectorAll('[data-page]').forEach(p=>{if(!u.menus.includes(p.dataset.page))p.remove()});
     document.querySelectorAll('main iframe').forEach(f=>{
@@ -225,7 +433,7 @@ function initLiveWorkspace(){loadProviders();refreshProjects();loadHealth();}
     document.getElementById('connection').textContent='API connected · authenticated role';
     const notice=document.getElementById('roleNotice');notice.hidden=false;notice.textContent='Assigned menus only. Observability data is live and read-only; existing workflow previews do not grant execution or approval rights.';
   }
-  reveal();
+  reveal(u);
   if(u.role==='admin')initLiveWorkspace();
  }catch(e){sessionError()}
 })();

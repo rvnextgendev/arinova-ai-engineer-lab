@@ -87,13 +87,41 @@ with sync_playwright() as p:
             assert page.evaluate("sessionStorage.getItem('test-login-success')") == "yes"
         expect(page.locator("#nav")).to_be_visible()
         me = page.request.get(base+"/api/demo-auth/me").json()
-        visible = set(page.locator("#nav button:visible").all_text_contents())
+        def visible_studios():
+            return set(page.locator("#nav [data-page-link]:visible").evaluate_all("(items) => items.map(b => b.dataset.pageLink)"))
+        # All navigation presentations retain exactly the same authorized studios.
+        expected = set(me["menus"]) if role != "admin" else None
+        for name in ("All Studios","Mission Control","My Workspace"):
+            page.get_by_role("button",name=name,exact=True).click()
+            visible = visible_studios()
+            if expected is not None:
+                assert visible == expected, (role,name,visible,expected)
+            else:
+                assert len(visible)==20, (name,visible)
+        page.get_by_role("button",name="Mission Control",exact=True).click()
+        visible = visible_studios()
+        search = page.get_by_label("Search authorized studios",exact=True)
+        search.fill("observability")
+        assert visible_studios()=={"Observability & Cost Intelligence"}
+        search.press("Escape")
+        page.get_by_role("button",name="Collapse sidebar",exact=True).click()
+        expect(page.locator("html")).to_have_attribute("data-nova-compact","true")
+        page.keyboard.press("Control+k")
+        expect(page.locator("html")).to_have_attribute("data-nova-compact","false")
+        expect(search).to_be_focused()
+        page.get_by_role("button",name="Pin Observability & Cost Intelligence",exact=True).click()
+        expect(page.get_by_role("button",name="Unpin Observability & Cost Intelligence",exact=True)).to_be_visible()
+        page.get_by_role("button",name="My Workspace",exact=True).click()
+        expect(page.get_by_role("button",name="Unpin Observability & Cost Intelligence",exact=True)).to_be_visible()
+        page.get_by_role("button",name="All Studios",exact=True).click()
+        visible=visible_studios()
         if role != "admin":
             menu, scopes = roles[role]
             assert visible == set(me["menus"])
             page.get_by_role("button",name=menu,exact=True).click()
             expect(page.locator("#heading")).to_have_text(menu)
             assert page.request.get(base+"/api/cost-intelligence/summary").status == 403
+            assert page.request.get(base+"/api/mission-control/summary?role=admin").status == 403
             assert page.request.post(base+"/api/cost-intelligence/budget",
                 data={"monthly_usd": 10}, headers={"Origin":base,"X-Nova-Observability":"1"}).status == 403
             page.get_by_role("button",name="Observability & Cost Intelligence",exact=True).click()
@@ -120,6 +148,20 @@ with sync_playwright() as p:
             expect(frame.locator("#inputRate")).to_be_visible()
             page.get_by_role("button",name="Requirement Approval & Execution",exact=True).click()
             expect(page.frame_locator("#approvalFrame").locator("#jobUsage")).to_have_text("Select a job to inspect its usage ledger.")
+            page.get_by_role("button",name="Mission Control",exact=True).click()
+            expect(page.locator("#novaActivityState")).to_contain_text("Local counts")
+            if os.getenv("DISHARI_E2E_MISSION_FIXTURE")=="1":
+                expect(page.locator("#novaActivityStats .nova-stat").filter(has_text="Pending approvals").locator("strong")).to_have_text("1")
+                page.get_by_role("button",name="Load job history",exact=True).click()
+                expect(page.locator("#missionJobTitle")).to_have_text("CI navigation fixture")
+                expect(page.locator("#missionJobStatus")).to_contain_text("Archived")
+                expect(page.locator("#missionJobId")).to_have_text("a"*32)
+                expect(page.locator("#missionSteps")).to_contain_text("passed")
+                page.get_by_role("button",name="Open evidence",exact=True).click()
+                expect(page.frame_locator("#approvalFrame").locator("#monitorJob")).to_have_value("a"*32)
+            page.reload()
+            expect(page.get_by_role("button",name="Mission Control",exact=True)).to_have_attribute("aria-pressed","true")
+            expect(page.get_by_role("button",name="Unpin Observability & Cost Intelligence",exact=True)).to_be_visible()
         page.get_by_role("button",name="Sign out").click()
         expect(page).to_have_url(base+"/login")
         assert page.request.get(base+"/api/demo-auth/me").status == 401

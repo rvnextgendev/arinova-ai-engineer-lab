@@ -195,3 +195,6 @@ def demo_login_page():
 
 from factory.observability_api import router as cost_intelligence_router
 app.include_router(cost_intelligence_router)
+
+from factory.mission_control import router as mission_control_router
+app.include_router(mission_control_router)

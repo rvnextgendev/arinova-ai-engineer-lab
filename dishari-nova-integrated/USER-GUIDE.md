@@ -25,6 +25,15 @@ This is the consolidated local Software Factory. One browser dashboard provides 
 
 **Keep it local:** Use synthetic requirements and test repositories only. These generic demo credentials, SQLite sessions, containers and local monitoring services are not a production security/tenant boundary. Do not expose ports to a network or put customer data or secrets into prompts.
 
+### Navigate the unified workspace
+
+- **My Workspace:** sign in with your assigned role and find prioritized, pinned and recently opened studios.
+- **Mission Control:** browse the existing studios by requirement, development, validation, delivery and operations. Administrators can select a live job, open archived history, see recorded stage/evidence and open its Requirement Approval & Execution details. The active-job count reflects the current process; pending approvals are counted from persisted drafts. Archived data never represents a running job after restart.
+- **All Studios:** find every studio already authorized for the account. Expand collapsed groups, or press Ctrl+K and search by studio name. Press Escape to clear the search. Star a studio to pin it; collapse/expand the sidebar for more screen space.
+- **Service readiness:** administrators and roles already granted health access can request real API, Docker and Ollama checks. Until checked, or if unreachable, their state is explicitly unknown or unavailable.
+
+Administrators start in Mission Control; other accounts start in My Workspace. Mode, pins and recent studios are remembered locally for each account. Role restrictions, approval gates and deployment simulation behavior are unchanged. The printable PDF predates this navigation refresh; use this section for the new sidebar.
+
 ## 2. Get the correct branch
 
 Use Windows PowerShell in a terminal. The repository is:
