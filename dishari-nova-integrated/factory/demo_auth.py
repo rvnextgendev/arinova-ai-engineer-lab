@@ -17,6 +17,9 @@ ROLES = {
  "devops": ["Overview","DevOps & Release Management","Providers","Enterprise Integrations"],
  "management": ["Overview","Management","Quality & Delivery","Implementation Tracker"],
  "release": ["Overview","DevOps & Release Management","Quality & Delivery"],
+ "engineering": ["Overview","Human Control Center"],
+ "security_reviewer": ["Overview","Human Control Center"],
+ "product_owner": ["Overview","Human Control Center"],
 }
 # The legacy menus remain role previews; this new surface has dedicated,
 # server-enforced read-only scopes. Admin retains the existing full workflows.
@@ -120,7 +123,7 @@ async def guard(request,call_next):
         read_health = request.method == "GET" and "health" in scopes and path == "/api/cost-intelligence/role-health"
         # Separate authenticated review router enforces role, version, stage and action.
         human_review = (path == "/human-review" and request.method == "GET") or (
-            re.fullmatch(r"/api/human-review(?:/[a-f0-9]{32}(?:/(?:edit|validate|decision|export|learning))?|/(?:code|task))?",path)
+            re.fullmatch(r"/api/human-review(?:/[a-f0-9]{32}(?:/(?:edit|validate|decision|export|learning|evidence))?|/(?:code|task))?",path)
             and request.method in {"GET","POST"})
         if not (legacy_preview or read_observability or read_health or human_review):
             return JSONResponse({"detail":"This operation requires admin authorization"},403)
@@ -184,7 +187,7 @@ button{touch-action:manipulation}
 <p id="msg" role="status" aria-live="polite" aria-atomic="true"></p>
 <div class="demo">
   <p><strong>Local demonstration only</strong> — username equals password.</p>
-  <p>Accounts: admin, manager, developer, qa, devops, management, release.</p>
+  <p>Accounts: admin, manager, developer, engineering, qa, security_reviewer, product_owner, release, devops, management.</p>
   <p>Admin runs legacy live workflows; other roles have scoped observability and live assigned Human Control Center reviews.</p>
 </div>
 </main>

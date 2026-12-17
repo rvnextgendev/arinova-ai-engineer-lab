@@ -622,7 +622,7 @@ def start(req: Requirement):
         if req.approval_id or os.getenv("DISHARI_REQUIRE_APPROVAL") == "1":
             from .requirement_review import consume
             try:
-                job["approved_rtf"], model_route = consume(req,include_routing=True)
+                job["approved_rtf"], model_route, job["governed_lifecycle"] = consume(req,include_routing=True,include_lifecycle=True)
                 job["normalize_rtf"] = True
             except Exception:
                 (ROOT/ident).rmdir()

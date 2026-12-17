@@ -87,7 +87,7 @@ def decision(ident: str, body: Decision, request: Request):
         c.execute("INSERT INTO audit VALUES (?,?,?,?)",(ident,body.version+1,state,time.time()))
     return read(ident)
 
-def consume(req, include_routing=False):
+def consume(req, include_routing=False, include_lifecycle=False):
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT config,spec,version,state FROM drafts WHERE id=?", (req.approval_id,)).fetchone()
@@ -97,8 +97,10 @@ def consume(req, include_routing=False):
         if spec.clarifications:
             raise HTTPException(409, "Unresolved clarifications")
         from .human_review import require_draft_gates
-        require_draft_gates(req.approval_id,json.loads(row[0]),json.loads(row[1]))
+        governed = require_draft_gates(req.approval_id,json.loads(row[0]),json.loads(row[1]))
         c.execute("UPDATE drafts SET state='consumed' WHERE id=?", (req.approval_id,))
         c.execute("INSERT INTO audit VALUES (?,?,?,?)",(req.approval_id,row[2],"consumed",time.time()))
         route = c.execute("SELECT route FROM draft_model_routes WHERE id=?",(req.approval_id,)).fetchone() if include_routing else None
+        if include_lifecycle:
+            return spec.model_dump(),json.loads(route[0]) if route else None,governed
         return (spec.model_dump(),json.loads(route[0]) if route else None) if include_routing else spec.model_dump()

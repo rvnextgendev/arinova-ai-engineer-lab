@@ -26,6 +26,41 @@ MENU = "Human Control Center"
 STAGES = {"developer": "developer", "qa": "qa", "security": "admin",
           "devops": "devops", "release": "release"}
 NEXT = {"qa": "security", "security": "devops", "devops": "release", "release": "approved"}
+# Opt-in role lifecycle. Legacy review keeps its original DevOps/release path.
+GOVERNED_STAGES = {"developer": "developer", "engineering": "engineering", "qa": "qa",
+                   "security": "security_reviewer", "product_owner": "product_owner", "release": "release"}
+GOVERNED_NEXT = {"engineering": "qa", "qa": "security", "security": "product_owner",
+                 "product_owner": "release", "release": "approved"}
+GOVERNED_CHECKS = {
+    "engineering": ["Reviewed architecture and affected interfaces", "Reviewed maintainability and automated test evidence"],
+    "qa": ["Reviewed automated test results for this revision", "Executed and documented relevant regression and negative scenarios"],
+    "security": ["Reviewed credential-pattern findings and input validation", "Reviewed relevant dependencies, permissions and security risks; documented limitations"],
+    "release": ["Verified all required role decisions and acceptance scenarios", "Reviewed release scope, test evidence and outstanding risks"],
+}
+def governed(case):
+    return case.get("workflow") == "governed"
+
+def checklist(case):
+    if not governed(case):
+        return []
+    if case["kind"] != "code":
+        return case.get("criteria", []) if case.get("draft_id") else []
+    if case["state"] == "product_owner":
+        return case.get("criteria", [])
+    return GOVERNED_CHECKS.get(case["state"], [])
+
+def decision_record(case, user, body, phase):
+    return {"phase": phase, "actor": user["username"], "role": user["role"],
+            "revision": case.get("revision"), "digest": case.get("digest") or case.get("draft_digest"),
+            "validation_job": case.get("validation_job"), "checks": list(body.checks),
+            "evidence": body.comment, "at": time.time()}
+
+def check_attestations(case, body):
+    expected = checklist(case)
+    ensure(expected and len(body.checks) == len(expected) and set(body.checks) == set(expected),
+           "Complete every required checklist item for the exact review before approving")
+    ensure(len(body.comment.strip()) >= 10, "Record specific review evidence or findings (at least 10 characters)", 422)
+
 DRAFT_GATES = {"requirement","architecture","budget"}
 TASKS = {"requirement": "manager", "architecture": "manager", "budget": "manager",
          "security": "admin", "incident": "devops", "learning": "admin", "release": "release"}
@@ -92,7 +127,7 @@ def append(case, actor, action, comment=""):
 
 def stage(case, state):
     case["state"] = state
-    case["owner"] = STAGES.get(state, "")
+    case["owner"] = (GOVERNED_STAGES if governed(case) else STAGES).get(state, "")
     case["due"] = time.time()+case["sla_hours"]*3600 if case["owner"] else None
 
 
@@ -101,11 +136,12 @@ def check_version(case, version):
 
 
 def can_read(case, user):
+    if user["role"] in {"engineering","security_reviewer","product_owner"} and not governed(case): return False
     return case["kind"] == "code" or user["role"] in {"admin", "management", case["assigned"]}
 
 
 def can_source(case, user):
-    return case["kind"] == "code" and user["role"] in {"admin", "developer", "qa"}
+    return can_read(case,user) and case["kind"] == "code" and user["role"] in {"admin", "developer", "qa", "engineering", "security_reviewer"}
 
 
 def require_actor(case, user):
@@ -114,7 +150,7 @@ def require_actor(case, user):
 
 def summary(case):
     keys = ("id","kind","title","job_id","state","owner","assigned","version","revision","created","updated",
-            "due","sla_hours","escalated","validation_job","evidence_ref","priority","learning_candidate","draft_id")
+            "due","sla_hours","escalated","validation_job","evidence_ref","priority","learning_candidate","draft_id","workflow")
     result = {k:case.get(k) for k in keys}
     result["overdue"] = bool(case.get("due") and time.time() > case["due"] and case["state"] not in {"resolved","returned","approved"})
     return result
@@ -181,6 +217,8 @@ def revision(c, case, files, actor):
     case["digest"]=digest
     case["validation"]=None
     case["validation_job"]=None
+    if governed(case):
+        case["decisions"] = {}
 
 
 def base_case(kind,title,assigned,actor,hours,ref,priority):
@@ -202,7 +240,7 @@ def require_draft_gates(ident,config,spec):
     """Optional pre-generation gates bind to the approved config + spec, not mutable notes."""
     path=db_path()
     if not path.exists():
-        return
+        return False
     try:
         with sqlite3.connect(path,timeout=5) as c:
             cases=[json.loads(row[0]) for row in c.execute("SELECT data FROM cases WHERE job_id IS NULL")]
@@ -210,20 +248,37 @@ def require_draft_gates(ident,config,spec):
         raise HTTPException(503,"Human review registry unavailable") from e
     bound=[x for x in cases if x.get("draft_id")==ident]
     digest=draft_digest(config,spec)
+    # A governed intake task cannot be bypassed by creating a later legacy task.
+    controlled=[x for x in bound if governed(x)]
+    if controlled:
+        latest=max((x for x in controlled if x.get("draft_digest")==digest),key=lambda x:x["created"],default=None)
+        ensure(latest and latest["state"]=="resolved" and latest.get("pm_decision"),
+               "Governed lifecycle requires PM approval of exact requirement and acceptance scenarios")
     for kind in {x["kind"] for x in bound}:
         relevant=[x for x in bound if x["kind"]==kind and x.get("draft_digest")==digest]
         latest=max(relevant,key=lambda x:x["created"],default=None)
         ensure(latest and latest["state"]=="resolved","Human "+kind+" gate requires approval of the exact current draft")
+    return bool(controlled)
 
+
+def governed_intake(c, approval_id, digest=None):
+    if not approval_id:
+        return None
+    tasks=[json.loads(r[0]) for r in c.execute("SELECT data FROM cases WHERE job_id IS NULL")]
+    matches=[t for t in tasks if governed(t) and t.get("draft_id")==approval_id
+             and (digest is None or t.get("draft_digest")==digest)]
+    return max(matches,key=lambda t:t["created"],default=None)
 
 def gate_status(job):
     """Display-only state for the legacy monitor; the server still enforces delivery."""
+    if job.get("governed_lifecycle"): return "blocked"
     path=db_path()
     if not path.exists():
         return "blocked" if (job.get("human_review_id") or job.get("human_review_enrolled")) else None
     try:
         with sqlite3.connect(path,timeout=5) as c:
             row=c.execute("SELECT allowed,digest FROM gates WHERE job_id=?",(job["id"],)).fetchone()
+            if governed_intake(c,job.get("approval_id")): return "blocked"
         if row:
             return "approved" if row[0] and job.get("human_review_id") and row[1]==job.get("digest") else "blocked"
     except sqlite3.Error:
@@ -235,6 +290,7 @@ def delivery_guard(job):
     """Called inside codegen.LOCK. No DB is created for legacy delivery.
     An opted-in original is never delivered; only exact gated child revision may pass.
     """
+    ensure(not job.get("governed_lifecycle"),"Governed lifecycle is release-readiness only; legacy Git delivery disabled")
     ensure(not job.get("human_review_enrolled"),"Original job enrolled in human review; only an approved revision may deliver")
     path=db_path()
     if not path.exists():
@@ -243,6 +299,7 @@ def delivery_guard(job):
     try:
         with sqlite3.connect(path,timeout=5) as c:
             row=c.execute("SELECT allowed,digest FROM gates WHERE job_id=?",(job["id"],)).fetchone()
+            ensure(not governed_intake(c,job.get("approval_id")), "Governed lifecycle is release-readiness only; legacy Git delivery disabled")
     except sqlite3.Error as e:
         raise HTTPException(503,"Human review gate unavailable; delivery blocked") from e
     if row:
@@ -258,6 +315,7 @@ class OpenCode(Strict):
     title: str = Field(min_length=1,max_length=150)
     comment: str = Field(min_length=3,max_length=1000)
     sla_hours: int = Field(default=24,ge=1,le=168)
+    workflow: str = Field(default="legacy", pattern="^(legacy|governed)$")
 class OpenTask(Strict):
     kind: str
     title: str = Field(min_length=1,max_length=150)
@@ -265,6 +323,8 @@ class OpenTask(Strict):
     evidence_ref: str = Field(default="",max_length=200)
     priority: str = "medium"
     bind_draft: bool = False
+    workflow: str = Field(default="legacy", pattern="^(legacy|governed)$")
+    criteria: list[str] = Field(default_factory=list,max_length=20)
     sla_hours: int = Field(default=24,ge=1,le=168)
 class Edit(Strict):
     version: int
@@ -274,6 +334,7 @@ class Decision(Strict):
     version: int
     action: str
     comment: str = Field(min_length=3,max_length=1000)
+    checks: list[str] = Field(default_factory=list,max_length=20)
 class Learning(Strict):
     version:int
     category:str
@@ -293,7 +354,7 @@ def listing(request:Request):
         cases=[json.loads(r[0]) for r in c.execute("SELECT data FROM cases")]
     items=[summary(x) for x in cases if can_read(x,user)]
     return {"role":user["role"],"username":user["username"],"cases":sorted(items,key=lambda x:x["updated"],reverse=True),
-            "task_roles":TASKS,"code_gates":STAGES,"scope":"Local review workflow; external operational tasks are evidence/decision records only."}
+            "task_roles":TASKS,"code_gates":STAGES,"governed_gates":GOVERNED_STAGES,"scope":"Local review workflow; external operational tasks are evidence/decision records only."}
 
 
 @router.get("/api/human-review/{ident}")
@@ -305,12 +366,19 @@ def detail(ident:str,request:Request):
         result={**summary(case),"audit":case["audit"],"description":case["description"],
                 "validation":case.get("validation"),"can_decide":case["owner"]==user["role"],
                 "can_edit":case["kind"]=="code" and case["state"]=="developer" and user["role"]=="developer"}
+        if governed(case):
+            result.update(criteria=case.get("criteria",[]),checklist=checklist(case),decisions=case.get("decisions",{}),
+                          pm_decision=case.get("pm_decision"),requirement=case.get("requirement"),
+                          release_ready=case["kind"]=="code" and case["state"]=="approved",
+                          release_boundary="Human release readiness only; no Git push, merge or deployment.")
+            if case["kind"]=="code":
+                result["phase_names"]=["requirement","developer","validating","engineering","qa","security","product_owner","release","approved"]
         if can_source(case,user):
             current=read_revision(c,case,case["revision"])
             original=read_revision(c,case,0)
             result.update(files=current["files"],original=original["files"],digest=current["digest"],
                           revisions=[dict(r) for r in c.execute("SELECT number,digest,editor,at FROM revisions WHERE case_id=? ORDER BY number",(ident,))])
-        if case.get("validation_job") and case["state"]=="approved":
+        if not governed(case) and case.get("validation_job") and case["state"]=="approved":
             result["delivery_ready"]=True
             child=codegen.JOBS.get(case["validation_job"]) or codegen.archived(case["validation_job"])
             if child:
@@ -341,6 +409,13 @@ def open_code(body:OpenCode,request:Request):
                     approval_id=job["approval_id"],original_acceptance=job.get("harness",{}).get("acceptance",{}).get("status"),
                     learning_candidate=None)
         with tx() as c:
+            pm=governed_intake(c,job["approval_id"])
+            if body.workflow=="governed" or job.get("governed_lifecycle") or pm:
+                ensure(pm and pm["state"]=="resolved" and pm.get("pm_decision")
+                       and pm["draft_digest"]==draft_digest(approved["config"],approved["spec"]),
+                       "Create and approve a governed PM requirement task with acceptance scenarios before generating this job")
+                case.update(workflow="governed",criteria=pm["criteria"],pm_decision=pm["pm_decision"],
+                            requirement=pm["requirement"],decisions={})
             ensure(not c.execute("SELECT 1 FROM cases WHERE job_id=?",(body.job_id,)).fetchone(),"Job already enrolled")
             revision(c,case,files,user)
             append(case,user,"Original job enrolled; original delivery blocked",body.comment)
@@ -359,6 +434,14 @@ def open_task(body:OpenTask,request:Request):
     ensure(body.kind in TASKS and body.priority in {"low","medium","high","critical"},"Unknown task kind or priority",422)
     case=base_case(body.kind,body.title,TASKS[body.kind],user,body.sla_hours,body.evidence_ref,body.priority)
     case["description"]=body.evidence
+    if body.workflow=="governed":
+        ensure(body.kind=="requirement" and body.bind_draft,"Governed intake must bind a requirement draft",422)
+        criteria=[x.strip() for x in body.criteria]
+        ensure(criteria and all(3<=len(x)<=500 for x in criteria) and len(set(criteria))==len(criteria),
+               "Enter distinct acceptance scenarios (3–500 characters each)",422)
+        case.update(workflow="governed",criteria=criteria)
+    else:
+        ensure(not body.criteria,"Acceptance scenarios require governed intake",422)
     # Serialize enrollment against codegen.start/consume, so a bound task cannot
     # claim to gate a job which already consumed the draft.
     with (codegen.LOCK if body.bind_draft else nullcontext()):
@@ -369,6 +452,9 @@ def open_task(body:OpenTask,request:Request):
             ensure(draft["state"] in {"pending","approved"},"Only unconsumed drafts can receive a gate")
             case["draft_id"]=draft["id"]
             case["draft_digest"]=draft_digest(draft["config"],draft["spec"])
+            if governed(case):
+                ensure(draft["config"].get("mode") in {"local","new"},"Governed lifecycle currently supports local/new Python jobs",422)
+                case["requirement"]={"config":draft["config"],"spec":draft["spec"]}
         append(case,user,"Assigned exact-draft generation gate" if body.bind_draft else "Assigned operational decision task")
         with tx() as c: insert(c,case)
     return summary(case)
@@ -449,11 +535,12 @@ def run_validation(case,job,files,actor):
             if current["state"]=="validating" and current["validation_job"]==job["id"]:
                 current["validation"]={**checks,"error":error,"digest":case["digest"],"revision":case["revision"],
                                        "job_id":job["id"],"delivery_digest":job.get("digest"),"finished_at":time.time()}
-                stage(current,"developer" if error else "qa")
+                stage(current,"developer" if error else "engineering" if governed(current) else "qa")
                 if not error:
                     c.execute("UPDATE gates SET digest=? WHERE job_id=? AND case_id=? AND revision=?",
                               (job["digest"],job["id"],case["id"],case["revision"]))
-                append(current,{"username":"validation-worker","role":"system"},"Validation failed" if error else "Validation passed; awaiting QA",error or "")
+                append(current,{"username":"validation-worker","role":"system"},
+                       "Validation failed" if error else "Validation passed; awaiting "+current["owner"],error or "")
                 put(c,current)
 
 
@@ -461,11 +548,13 @@ def run_validation(case,job,files,actor):
 def validate(ident:str,body:Decision,request:Request):
     user=auth(request,True)
     ensure(user["role"]=="developer" and body.action=="validate","Developer validation required",403)
+    ensure(not body.checks,"Validation submission is not a checklist approval",422)
     with codegen.LOCK:
         ensure(not any(j["status"] in {"running","delivering"} for j in codegen.JOBS.values()),"Another local job is active")
         with tx() as c:
             case=get(c,ident);check_version(case,body.version);require_actor(case,user)
             ensure(case["kind"]=="code" and case["state"]=="developer","Revision not ready")
+            if governed(case): ensure(len(body.comment.strip())>=10,"Describe the developer handoff (at least 10 characters)",422)
             files=read_revision(c,case,case["revision"])["files"]
             checked_files(files)
             job_id=uuid.uuid4().hex
@@ -475,13 +564,16 @@ def validate(ident:str,body:Decision,request:Request):
                 for name,text in files.items():
                     path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(text.encode("utf-8"))
                 cfg=case["config"]
-                job={"id":job_id,"human_review_id":ident,"human_revision":case["revision"],"status":"running","stage":"queued",
+                job={"id":job_id,"governed_lifecycle":governed(case),"human_review_id":ident,"human_revision":case["revision"],"status":"running","stage":"queued",
                      "started_at":time.time(),"live_log":"","events":[],"mode":cfg["mode"],"repository":cfg.get("repository",""),
                      "base_branch":cfg.get("base_branch","main"),"model":cfg.get("model") or "human-review",
                      "engine":"human-review","approval_id":case["approval_id"],"timeout_seconds":90,"engine_attempts":0}
                 stage(case,"validating");case["validation_job"]=job_id;case["validation"]=None
                 case["last_editor"]=user["username"]
+                if governed(case):
+                    case["decisions"]={"developer":decision_record(case,user,body,"developer")}
                 append(case,user,"Submitted exact revision for isolated validation",body.comment)
+                if governed(case): case["audit"][-1]["evidence"]=case["decisions"]["developer"]
                 put(c,case)
                 c.execute("INSERT INTO gates VALUES (?,?,?,?,0)",(job_id,ident,case["revision"],case["digest"]))
             except Exception:
@@ -499,12 +591,13 @@ def decision(ident:str,body:Decision,request:Request):
     user=auth(request,True)
     with tx() as c:
         case=get(c,ident);check_version(case,body.version)
+        ensure(not body.checks or (governed(case) and body.action=="approve"),"Checklist applies only to governed approval",422)
         if body.action=="escalate":
             ensure(user["role"]=="admin" and case.get("owner"),"Only admin may escalate open tasks",403)
             case["escalated"]=True
             append(case,user,"Escalated (local audit; no external notification)",body.comment)
         elif body.action=="reopen":
-            ensure(user["role"]=="admin" and case["state"]=="approved","Only admin can reopen an approved archived revision",403)
+            ensure(user["role"]=="admin" and case["state"]=="approved" and not governed(case),"Only admin can reopen an approved archived legacy revision",403)
             child_id=case.get("validation_job")
             archived=codegen.archived(child_id) if child_id and child_id not in codegen.JOBS else None
             ensure(archived and archived["status"]=="passed","Only an undelivered archived passing revision can be reopened")
@@ -516,19 +609,30 @@ def decision(ident:str,body:Decision,request:Request):
             running=codegen.JOBS.get(case.get("validation_job"))
             ensure(not running or running["status"] not in {"running","delivering"},"Validation is still active")
             stage(case,"developer");case["validation"]=None
+            if governed(case): case["decisions"]={}
             append(case,user,"Returned interrupted validation to developer",body.comment)
         else:
             require_actor(case,user)
             ensure(body.action in {"approve","return"},"Unsupported decision",422)
             if case["kind"]!="code":
                 ensure(case["state"]=="pending","Task already decided")
+                if governed(case) and body.action=="approve":
+                    from .requirement_review import read
+                    draft=read(case["draft_id"])
+                    ensure(draft["state"] in {"pending","approved"} and draft_digest(draft["config"],draft["spec"])==case["draft_digest"],
+                           "Requirement changed; create a new governed intake task")
+                    check_attestations(case,body)
+                    case["pm_decision"]=decision_record(case,user,body,"requirement")
                 case["state"]="resolved" if body.action=="approve" else "returned"
                 case["owner"]="";case["due"]=None
                 append(case,user,"Draft gate decision recorded" if case.get("draft_id") else "Operational decision recorded (does not execute an external action)",body.comment)
+                if governed(case) and body.action=="approve": case["audit"][-1]["evidence"]=case["pm_decision"]
             else:
-                ensure(case["state"] in NEXT,"No review decision available at this stage")
+                transitions=GOVERNED_NEXT if governed(case) else NEXT
+                ensure(case["state"] in transitions,"No review decision available at this stage")
                 if body.action=="return":
                     stage(case,"developer");case["validation"]=None
+                    if governed(case): case["decisions"]={}
                     append(case,user,"Returned for developer correction and revalidation",body.comment)
                 else:
                     evidence=case.get("validation") or {}
@@ -537,14 +641,36 @@ def decision(ident:str,body:Decision,request:Request):
                            "Exact passing validation required")
                     ensure(user["username"]!=case.get("last_editor"),"Reviewer must differ from developer",403)
                     previous=case["state"]
-                    stage(case,NEXT[previous])
+                    if governed(case):
+                        check_attestations(case,body)
+                        if previous=="release":
+                            required={"developer","engineering","qa","security","product_owner"}
+                            ensure(set(case.get("decisions",{}))==required and all(
+                                r["digest"]==case["digest"] and r["revision"]==case["revision"]
+                                and r["validation_job"]==case["validation_job"] for r in case["decisions"].values()),
+                                "Prior role approval evidence incomplete or stale")
+                        case["decisions"][previous]=decision_record(case,user,body,previous)
+                    stage(case,transitions[previous])
                     append(case,user,"Approved "+previous+" review",body.comment)
-                    if case["state"]=="approved":
+                    if governed(case): case["audit"][-1]["evidence"]=case["decisions"][previous]
+                    if case["state"]=="approved" and not governed(case):
                         changed=c.execute("UPDATE gates SET allowed=1 WHERE job_id=? AND case_id=? AND revision=? AND digest=?",
                                           (case["validation_job"],ident,case["revision"],evidence["delivery_digest"]))
                         ensure(changed.rowcount==1,"Validation delivery gate unavailable")
         put(c,case)
     return summary(case)
+
+ 
+@router.get("/api/human-review/{ident}/evidence")
+def release_evidence(ident:str,request:Request):
+    user=auth(request)
+    with tx() as c:
+        case=get(c,ident)
+        ensure(can_read(case,user) and governed(case) and case["kind"]=="code", "Governed evidence unavailable",403)
+        return {**summary(case),"release_ready":case["state"]=="approved",
+                "requirement":case["requirement"],"criteria":case["criteria"],"pm_decision":case["pm_decision"],
+                "digest":case["digest"],"validation":case.get("validation"),"decisions":case["decisions"],
+                "audit":case["audit"],"boundary":"Local release readiness; no Git push, merge or deployment performed."}
 
 
 @router.post("/api/human-review/{ident}/learning")

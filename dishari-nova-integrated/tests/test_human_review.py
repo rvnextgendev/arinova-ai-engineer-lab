@@ -151,3 +151,84 @@ def test_bound_draft_requires_exact_pm_approval(client):
     with requirement_review.db() as db:
         db.execute("UPDATE drafts SET spec=? WHERE id=?",(json.dumps(spec),draftid))
     assert requirement_review.consume(req)["task"]==spec["task"]
+
+
+def test_governed_lifecycle_pm_to_release_no_devops_or_git(client,monkeypatch):
+    c=client
+    login(c,"admin")
+    draftid="d"*32
+    req=codegen.Requirement(requirements="Create a calculator with safe division. Acceptance contract: calculator-four-ops.",
+                            mode="local", repository="calculator-four-ops-demo",normalize_rtf=True,model="fixture",approval_id=draftid)
+    spec={"role":"Developer","task":"Create calculator","format":["Python"],"clarifications":[]}
+    criteria=["Addition returns expected output","Division by zero is rejected"]
+    with requirement_review.db() as db:
+        db.execute("INSERT INTO drafts VALUES (?,?,?,?,?)",(draftid,requirement_review.canonical(req),json.dumps(spec),1,"approved"))
+    task=post(c,"/task",{"kind":"requirement","title":"Calculator acceptance","evidence":"Approve exact business scenarios",
+                         "evidence_ref":draftid,"bind_draft":True,"workflow":"governed","criteria":criteria},201)
+    with pytest.raises(Exception): requirement_review.consume(req)
+    login(c,"manager")
+    d=view(c,task["id"])
+    assert d["requirement"]["spec"]==spec and d["checklist"]==criteria
+    post(c,"/"+task["id"]+"/decision",{"version":d["version"],"action":"approve","comment":"Approved scope and scenarios","checks":criteria[:1]},409)
+    post(c,"/"+task["id"]+"/decision",{"version":d["version"],"action":"approve","comment":"Approved scope and scenarios","checks":criteria})
+    # A changed requirement cannot consume the original approval.
+    with requirement_review.db() as db:
+        db.execute("UPDATE drafts SET spec=? WHERE id=?",(json.dumps({**spec,"task":"Different task"}),draftid))
+    with pytest.raises(Exception): requirement_review.consume(req)
+    with requirement_review.db() as db:
+        db.execute("UPDATE drafts SET spec=? WHERE id=?",(json.dumps(spec),draftid))
+    consumed,_,governed=requirement_review.consume(req,include_routing=True,include_lifecycle=True)
+    assert consumed==spec and governed
+    # Use an existing retained fixture rather than inferencing or executing Docker in unit tests.
+    original=codegen.JOBS[IDENT]
+    original.update(approval_id=draftid,approved_rtf=spec,governed_lifecycle=True)
+    with pytest.raises(Exception): human_review.delivery_guard(original)
+    login(c,"admin")
+    case=post(c,"/code",{"job_id":IDENT,"title":"Governed calculator","comment":"Review exact approved intake","workflow":"governed"},201)
+    rid=case["id"]
+    assert case["workflow"]=="governed"
+    login(c,"developer")
+    d=view(c,rid)
+    monkeypatch.setattr(codegen,"run_container",lambda *args:0)
+    post(c,"/"+rid+"/validate",{"version":d["version"],"action":"validate","comment":"Developer approved saved source"},202)
+    d=wait(c,rid)
+    assert d["state"]=="engineering" and d["validation"]["source_integrity"]=="passed"
+    assert d["decisions"]["developer"]["digest"]==d["digest"]
+    login(c,"qa")
+    post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Cannot skip engineering","checks":human_review.GOVERNED_CHECKS["engineering"]},403)
+    login(c,"engineering")
+    d=view(c,rid)
+    assert "files" in d
+    post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Reviewed engineering test evidence","checks":d["checklist"]})
+    login(c,"qa")
+    d=view(c,rid)
+    assert d["state"]=="qa"
+    # Rejection invalidates approvals even if source is not edited.
+    post(c,"/"+rid+"/decision",{"version":d["version"],"action":"return","comment":"Regression scenario needs correction"})
+    login(c,"developer")
+    d=view(c,rid)
+    assert d["state"]=="developer" and d["validation"] is None and not d["decisions"]
+    assert any(a.get("evidence",{}).get("phase")=="engineering" for a in d["audit"])
+    post(c,"/"+rid+"/validate",{"version":d["version"],"action":"validate","comment":"Resubmitted saved revision"},202)
+    d=wait(c,rid)
+    for role,state in [("engineering","engineering"),("qa","qa"),("security_reviewer","security"),("product_owner","product_owner"),("release","release")]:
+        login(c,role)
+        d=view(c,rid);assert d["state"]==state
+        if role=="product_owner":
+            assert d["criteria"]==criteria and d["checklist"]==criteria and "files" not in d
+            assert c.get(API+"/"+rid+"/export").status_code==403
+        post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Reviewed evidence for "+state,"checks":d["checklist"]})
+        post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Stale repeated decision","checks":d["checklist"]},409)
+    d=view(c,rid)
+    assert d["state"]=="approved" and d["release_ready"] and not d.get("delivery_ready")
+    evidence=c.get(API+"/"+rid+"/evidence");assert evidence.status_code==200
+    manifest=evidence.json()
+    assert set(manifest["decisions"])=={"developer","engineering","qa","security","product_owner","release"}
+    assert all(r["digest"]==manifest["digest"] for r in manifest["decisions"].values())
+    assert manifest["pm_decision"]["checks"]==criteria
+    child=codegen.JOBS[d["validation_job"]]
+    with pytest.raises(Exception): human_review.delivery_guard(child)
+    assert human_review.gate_status(child)=="blocked"
+    login(c,"admin")
+    # No legacy delivery bypass and no external Git calls.
+    assert c.post("/api/codegen/jobs/"+child["id"]+"/deliver",json={"approve":True,"repository":"review-demo"},headers=HEADERS).status_code==409
