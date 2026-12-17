@@ -9,7 +9,7 @@
 
 This is the consolidated local Software Factory. One browser dashboard provides requirement review, approved execution, job tracking, engineering intelligence, agent/skill studios, and delivery/observability features. No separate Architect Studio instance is needed for the integrated pilot.
 
-**Recommended first demonstration:** Start with a small Python calculator in Local mode, without creating any GitHub repository. Then use the same recorded job to demonstrate the manager, developer, QA, DevOps and release dashboards.
+**Recommended first demonstration:** Follow the [local verification guide](docs/LOCAL-VERIFICATION.md) for the guided calculator lifecycle (PM, developer, engineering, QA, security, product owner and release). Complete the local-only run before enabling real draft PR publication.
 
 | Choose your demonstration | What you need |
 | --- | --- |
@@ -21,7 +21,7 @@ This is the consolidated local Software Factory. One browser dashboard provides 
 
 **Process to demonstrate:** Requirement → RTF draft → Human review and approval → Preflight → Generate → Validate → Optional approved Git delivery → Job history and observability.
 
-**Access boundary:** Admin performs live operations. Other roles see assigned menu previews and permitted live read-only aggregate observability; the DevOps/release simulation controls are interactive. They cannot independently approve or execute real jobs. This is deliberate for the current local demo; delegated workflow actions and project-level authorization are future work.
+**Access boundary:** Admin performs requirement preparation, job execution and review assignment. Human Control Center enforces actual assigned-role review decisions, while other studios remain authorized previews or permitted read-only observability; DevOps/release simulations are interactive only. This is local demo role login, not enterprise project/tenant authorization.
 
 **Keep it local:** Use synthetic requirements and test repositories only. These generic demo credentials, SQLite sessions, containers and local monitoring services are not a production security/tenant boundary. Do not expose ports to a network or put customer data or secrets into prompts.
 
@@ -32,7 +32,7 @@ This is the consolidated local Software Factory. One browser dashboard provides 
 - **All Studios:** find every studio already authorized for the account. Expand collapsed groups, or press Ctrl+K and search by studio name. Press Escape to clear the search. Star a studio to pin it; collapse/expand the sidebar for more screen space.
 - **Service readiness:** administrators and roles already granted health access can request real API, Docker and Ollama checks. Until checked, or if unreachable, their state is explicitly unknown or unavailable.
 
-Administrators start in Mission Control; other accounts start in My Workspace. Mode, pins and recent studios are remembered locally for each account. Role restrictions, approval gates and deployment simulation behavior are unchanged. The printable PDF predates this navigation refresh; use this section for the new sidebar.
+New accounts start in My Workspace. Mode, pins and recent studios are remembered locally for each account. Role restrictions, approval gates and deployment simulation behavior are unchanged. The printable PDF predates this navigation refresh; use this section for the new sidebar.
 
 ## 2. Get the correct branch
 
@@ -492,7 +492,9 @@ For an independent calculator acceptance demo use **repository `calculator-four-
 Restart only when Docker/Ollama is unhealthy or after pulling updated code. Check `docker version`, `ollama list`, `ollama ps`, and the job's preflight, direct attempt and console evidence. Do not delete data volumes or history as part of troubleshooting. For slower hardware test a small requirement first with a longer timeout; if memory is insufficient, select Compact or a smaller tested model before escalating.
 
 
-## Human Control Center — opt-in human review pilot
+## Human Control Center — legacy opt-in review pilot
+
+For the newer guided/governed workflow, follow the [local verification guide](docs/LOCAL-VERIFICATION.md) and Governed lifecycle section below. This legacy section describes the previous review policy.
 
 Requires the existing localhost role login and review mode. Open **Human Control Center** from any of the seven accounts. Admin creates a review or selects an existing completed, undelivered **local/new Python** job with a consumed approved requirement and retained workspace. Enrolling that job blocks its original GitHub delivery. Existing jobs not enrolled and drafts without bound tasks keep the previous behavior.
 
