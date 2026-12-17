@@ -553,3 +553,22 @@ The allowlist is comma-separated **owner/repository** names. Replace the example
 7. Returning a revision invalidates local approvals. Editing creates a new immutable revision and, after fresh validation, a new feature branch/draft PR. Retrying the same revision reuses its matching draft PR. Previous PRs remain draft and are marked superseded in the local audit; the app does not close/delete remote refs or PRs automatically. Release-ready records are evidence for manual handoff, not live GitHub approvals, merge permissions or deployment commands. GitHub branch protection and permissions must be configured separately; users with external privileges may still change a PR outside Nova.
 
 Disable new live publication by unchecking the policy when creating intake or setting `DISHARI_GOVERNED_PR=0`. Existing policy-off governed and legacy reviews continue to work as before. An enrolled PR-policy case never falls back to legacy direct Git delivery.
+
+## Guided workspace — quick start for first-time users
+
+The same studios, APIs and role permissions remain available. The default navigation for a new account is **My Workspace**; switch to **Mission Control** for live job monitoring or **All Studios** for the full authorized menu. Existing saved navigation preferences are retained. Search with a task name such as "approvals", "regression", "tokens", or "pull request"; use the star to pin a frequently used studio. Change Appearance in the sidebar to light, dark, or system.
+
+### Administrator / requirement setup
+
+1. From Overview choose **Start a requirement**. Describe the business goal in plain English, then select the project type and repository/base when applicable. Model, engine and retry settings are under **Advanced**.
+2. Generate the requirement draft. Edit engineering role, task, deliverables and open questions as ordinary form fields; the editable RTF JSON remains available under Advanced. Save changes and resolve clarifications before approving the structured draft.
+3. Choose **Assign requirement review** from the project manager handoff card. It opens Human Control Center in another tab with the exact saved draft ID and governed review type already filled. No task is automatically created: confirm the title, acceptance scenarios, context and optional GitHub publication policy, then assign to the project manager.
+4. After the manager records approval, return to the requirement tab and refresh linked reviews. Start the structured, approved job only when the applicable gates are complete. The backend verifies the exact approved specification and configuration; a changed draft requires renewed approval.
+5. In the job monitor, a passing live job exposes **Assign developer review** with the job ID prefilled (or **Open existing review** when already enrolled). The legacy path remains available for jobs without a governed intake. Archived jobs are read-only. The existing job history, evidence explorer and explicit legacy delivery controls are retained.
+
+### Assigned reviewers
+
+- Use Overview → **Open my reviews** or Human Control Center → **Open next assigned review**. The queue can be searched by title, reference ID, role or status; the count cards also filter the queue.
+- The case's next-action card tells you what to do. For developers, open the source editor, find files by name, optionally export/import an isolated revision with your IDE, and save or discard edits before submitting. For engineering, QA, security, product owner and release manager, inspect the applicable evidence, complete the displayed checklist, add specific findings, then approve or return for changes. Checkboxes are human attestations, not automatic test results.
+- Search and navigation do not change permissions. Only the assigned role can make its decision. Review notes are not automatically submitted, and draft/job shortcuts do not create a review until the administrator confirms it.
+- The existing audit, comparison, evidence and optional GitHub draft PR panels remain available. Release readiness is a manual handoff, not a merge or deployment. The current local role login is a pilot authorization model, not production tenant RBAC.
