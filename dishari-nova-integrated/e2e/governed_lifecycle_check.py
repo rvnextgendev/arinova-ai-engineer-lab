@@ -1,5 +1,6 @@
 """Disposable browser smoke for PM -> release readiness. Docker result is explicitly stubbed.
 Run: python e2e/governed_lifecycle_check.py (requires Playwright and Chromium).
+Set DISHARI_E2E_PR=1 to exercise the gated publication UI against an in-memory GitHub fixture.
 No model, remote Git or deployment operations are performed.
 """
 import json
@@ -29,6 +30,15 @@ with tempfile.TemporaryDirectory(prefix="nova-governed-e2e-") as directory:
     })
     from factory.app import app
     from factory import codegen, requirement_review
+    test_pr=os.getenv("DISHARI_E2E_PR")=="1"
+    if test_pr:
+        sys.path.insert(0,str(ROOT/"tests"))
+        from governed_git_fixture import FakeGitHub
+        from factory import governed_git
+        remote=FakeGitHub(repository="example/calculator-demo")
+        os.environ.update(DISHARI_GOVERNED_PR="1",DISHARI_GITHUB_OWNER="example",DISHARI_GOVERNED_PR_REPOS=remote.repository)
+        governed_git.api=remote.api
+        remote.fail_pr_once=True
     # This smoke validates UI/backend stage gates, not actual worker execution.
     codegen.run_container = lambda *args: 0
     draft_id, job_id = "d"*32, "e"*32
@@ -82,6 +92,7 @@ with tempfile.TemporaryDirectory(prefix="nova-governed-e2e-") as directory:
             h.locator("#title").fill("Calculator requirement")
             h.locator("#ref").fill(draft_id)
             h.locator("#criteria").fill("Addition works\nDivision handles zero")
+            if test_pr: h.locator("#publishPR").check()
             h.locator("#description").fill("Approve exact calculator scope")
             h.locator("#create").click()
             expect(h.locator("#caseTitle")).to_have_text("Calculator requirement")
@@ -109,7 +120,17 @@ with tempfile.TemporaryDirectory(prefix="nova-governed-e2e-") as directory:
             h.get_by_role("button",name="Calculator release",exact=False).click()
             h.locator("#comment").fill("Developer approved saved source")
             h.get_by_role("button",name="Submit saved revision for Docker validation").click()
-            expect(h.locator("#caseState")).to_have_text("engineering",timeout=15000)
+            if test_pr:
+                expect(h.locator("#caseState")).to_have_text("publish failed",timeout=16000)
+                expect(h.locator("#prError")).to_contain_text("Fixture PR creation rejected")
+                h.locator("#comment").fill("Retry exact draft PR")
+                h.get_by_role("button",name="Retry feature branch & draft PR").click()
+            expect(h.locator("#caseState")).to_have_text("engineering",timeout=16000)
+            if test_pr:
+                expect(h.locator("#prLink")).to_have_attribute("href","https://github.com/example/calculator-demo/pull/1")
+                expect(h.locator("#prStatus")).to_have_text("published")
+                assert len(remote.refs)==2 and len(remote.prs)==1
+
             for role,stage in [("engineering","engineering"),("qa","qa"),("security_reviewer","security"),("product_owner","product owner"),("release","release")]:
                 h=login(role)
                 h.get_by_role("button",name="Calculator release",exact=False).click()
@@ -118,6 +139,10 @@ with tempfile.TemporaryDirectory(prefix="nova-governed-e2e-") as directory:
             expect(h.locator("#lifeOwner")).to_contain_text("Release-ready")
             expect(h.locator("#releaseEvidenceLink")).to_be_visible()
             expect(h.locator("#deliveryLink")).to_be_hidden()
+            if test_pr:
+                expect(h.locator("#prLink")).to_be_visible()
+                assert remote.refs["main"]==remote.base and remote.prs[0]["draft"]
+
             h.get_by_role("button",name="Product owner Complete",exact=True).click()
             expect(h.locator("#stageEvidence")).to_contain_text("Division handles zero")
             if os.getenv("DISHARI_GOVERNED_SCREENSHOT"):
@@ -137,4 +162,4 @@ with tempfile.TemporaryDirectory(prefix="nova-governed-e2e-") as directory:
             browser.close()
     finally:
         server.should_exit=True;thread.join(timeout=10)
-print("Governed lifecycle browser smoke passed (Docker worker stubbed).")
+print("Governed lifecycle browser smoke passed (Docker worker stubbed"+("; GitHub fixture exercised" if test_pr else "")+").")

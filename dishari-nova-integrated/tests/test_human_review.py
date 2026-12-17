@@ -232,3 +232,70 @@ def test_governed_lifecycle_pm_to_release_no_devops_or_git(client,monkeypatch):
     login(c,"admin")
     # No legacy delivery bypass and no external Git calls.
     assert c.post("/api/codegen/jobs/"+child["id"]+"/deliver",json={"approve":True,"repository":"review-demo"},headers=HEADERS).status_code==409
+
+
+def test_governed_pr_auto_publish_failure_retry_and_review_gates(client,monkeypatch):
+    from factory import governed_git
+    from governed_git_fixture import FakeGitHub
+    c=client;h=FakeGitHub()
+    monkeypatch.setenv("DISHARI_GOVERNED_PR","1")
+    monkeypatch.setenv("DISHARI_GOVERNED_PR_REPOS",h.repository)
+    monkeypatch.setattr(governed_git,"api",h.api)
+    login(c,"admin")
+    draftid="f"*32
+    req=codegen.Requirement(requirements="Create calculator. Acceptance contract: calculator-four-ops.",mode="local",
+                            repository="calculator-four-ops-demo",normalize_rtf=True,model="fixture",approval_id=draftid)
+    spec={"role":"Developer","task":"Create calculator","format":["Python"],"clarifications":[]}
+    criteria=["Calculator handles arithmetic correctly"]
+    with requirement_review.db() as db:
+        db.execute("INSERT INTO drafts VALUES (?,?,?,?,?)",(draftid,requirement_review.canonical(req),json.dumps(spec),1,"approved"))
+    task=post(c,"/task",{"kind":"requirement","title":"Calculator PR intake","evidence":"Approve exact repository and acceptance",
+                         "evidence_ref":draftid,"bind_draft":True,"workflow":"governed","criteria":criteria,"publish_pr":True},201)
+    assert view(c,task["id"])["pr_target"]["base_sha"]==h.base and not h.write_calls()
+    login(c,"manager")
+    d=view(c,task["id"])
+    post(c,"/"+task["id"]+"/decision",{"version":d["version"],"action":"approve","comment":"Approved pinned private target and scope","checks":criteria})
+    consumed,_,flag=requirement_review.consume(req,include_routing=True,include_lifecycle=True)
+    assert flag and consumed==spec
+    codegen.JOBS[IDENT].update(approval_id=draftid,approved_rtf=spec,governed_lifecycle=True)
+    login(c,"admin")
+    case=post(c,"/code",{"job_id":IDENT,"title":"Calculator PR","comment":"Enroll reviewed source","workflow":"governed"},201);rid=case["id"]
+    login(c,"developer")
+    # Failed validation may not touch GitHub.
+    monkeypatch.setattr(codegen,"run_container",lambda *args:1)
+    d=view(c,rid);post(c,"/"+rid+"/validate",{"version":d["version"],"action":"validate","comment":"Run validation before publish"},202)
+    assert wait(c,rid)["state"]=="developer" and not h.write_calls()
+    monkeypatch.setattr(codegen,"run_container",lambda *args:0)
+    h.fail_pr_once=True
+    d=view(c,rid);post(c,"/"+rid+"/validate",{"version":d["version"],"action":"validate","comment":"Submit developer approved revision"},202)
+    def publication_wait():
+        for _ in range(150):
+            result=view(c,rid)
+            if result["state"] not in {"validating","publishing"}: return result
+            time.sleep(.03)
+        pytest.fail("Publication did not finish")
+    d=publication_wait()
+    assert d["state"]=="publish_failed" and d["publication"]["status"]=="failed"
+    assert len(h.refs)==2 and not h.prs
+    login(c,"engineering")
+    post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Cannot bypass draft PR","checks":human_review.GOVERNED_CHECKS["engineering"]},403)
+    post(c,"/"+rid+"/publish",{"version":d["version"],"action":"retry","comment":"Wrong role retry"},403)
+    login(c,"developer")
+    post(c,"/"+rid+"/publish",{"version":d["version"],"action":"retry","comment":"Retry exact approved publication"},202)
+    d=publication_wait();assert d["state"]=="engineering"
+    pub=d["publication"];assert pub["status"]=="published" and pub["digest"]==d["digest"] and pub["number"]==1
+    assert len(h.prs)==1 and sum(p=="/git/refs" for p,_ in h.write_calls())==1
+    login(c,"engineering")
+    # Remote branch mutation and base movement must block approval, not silently approve stale evidence.
+    h.refs[pub["branch"]]="b"*40
+    d=view(c,rid);post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Remote drift detected","checks":d["checklist"]},409)
+    h.refs[pub["branch"]]=pub["commit"]
+    for role,state in [("engineering","engineering"),("qa","qa"),("security_reviewer","security"),("product_owner","product_owner"),("release","release")]:
+        login(c,role);d=view(c,rid);assert d["state"]==state
+        if role=="qa": assert len(d["checklist"])==3
+        post(c,"/"+rid+"/decision",{"version":d["version"],"action":"approve","comment":"Reviewed exact PR commit evidence","checks":d["checklist"]})
+    d=view(c,rid);assert d["release_ready"] and d["publication"]["number"]==1
+    evidence=c.get(API+"/"+rid+"/evidence").json()
+    assert all(evidence["decisions"][r]["publication"]["commit"]==pub["commit"] for r in ("engineering","qa","security","product_owner","release"))
+    assert h.refs["main"]==h.base and h.prs[0]["draft"] and not h.prs[0]["merged"]
+    with pytest.raises(Exception): human_review.delivery_guard(codegen.JOBS[d["validation_job"]])

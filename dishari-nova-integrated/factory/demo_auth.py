@@ -123,7 +123,7 @@ async def guard(request,call_next):
         read_health = request.method == "GET" and "health" in scopes and path == "/api/cost-intelligence/role-health"
         # Separate authenticated review router enforces role, version, stage and action.
         human_review = (path == "/human-review" and request.method == "GET") or (
-            re.fullmatch(r"/api/human-review(?:/[a-f0-9]{32}(?:/(?:edit|validate|decision|export|learning|evidence))?|/(?:code|task))?",path)
+            re.fullmatch(r"/api/human-review(?:/[a-f0-9]{32}(?:/(?:edit|validate|decision|export|learning|evidence|publish))?|/(?:code|task))?",path)
             and request.method in {"GET","POST"})
         if not (legacy_preview or read_observability or read_health or human_review):
             return JSONResponse({"detail":"This operation requires admin authorization"},403)

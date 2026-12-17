@@ -128,6 +128,10 @@ jobs:
           DISHARI_E2E_URL=http://127.0.0.1:8796 python e2e/role_login_check.py
       - name: Governed lifecycle browser smoke (isolated worker fixture)
         run: python e2e/governed_lifecycle_check.py
+      - name: Governed draft PR browser smoke (isolated GitHub fixture)
+        env:
+          DISHARI_E2E_PR: "1"
+        run: python e2e/governed_lifecycle_check.py
       - name: Clean up ephemeral monitoring
         if: always()
         run: |

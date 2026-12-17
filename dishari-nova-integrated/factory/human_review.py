@@ -17,7 +17,7 @@ from contextlib import contextmanager, nullcontext
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
-from . import demo_auth, codegen, governance
+from . import demo_auth, codegen, governance, governed_git
 from .review import authorize
 
 router = APIRouter()
@@ -27,7 +27,7 @@ STAGES = {"developer": "developer", "qa": "qa", "security": "admin",
           "devops": "devops", "release": "release"}
 NEXT = {"qa": "security", "security": "devops", "devops": "release", "release": "approved"}
 # Opt-in role lifecycle. Legacy review keeps its original DevOps/release path.
-GOVERNED_STAGES = {"developer": "developer", "engineering": "engineering", "qa": "qa",
+GOVERNED_STAGES = {"developer": "developer", "publish_failed": "developer", "engineering": "engineering", "qa": "qa",
                    "security": "security_reviewer", "product_owner": "product_owner", "release": "release"}
 GOVERNED_NEXT = {"engineering": "qa", "qa": "security", "security": "product_owner",
                  "product_owner": "release", "release": "approved"}
@@ -37,6 +37,9 @@ GOVERNED_CHECKS = {
     "security": ["Reviewed credential-pattern findings and input validation", "Reviewed relevant dependencies, permissions and security risks; documented limitations"],
     "release": ["Verified all required role decisions and acceptance scenarios", "Reviewed release scope, test evidence and outstanding risks"],
 }
+_PUBLISH_WORKERS=set()
+_PUBLISH_LOCK=threading.Lock()
+
 def governed(case):
     return case.get("workflow") == "governed"
 
@@ -47,13 +50,19 @@ def checklist(case):
         return case.get("criteria", []) if case.get("draft_id") else []
     if case["state"] == "product_owner":
         return case.get("criteria", [])
-    return GOVERNED_CHECKS.get(case["state"], [])
+    checks=list(GOVERNED_CHECKS.get(case["state"], []))
+    if case.get("pr_target") and case["state"]=="qa": checks.append("Verified the exact draft PR commit and relevant branch regression evidence")
+    return checks
 
 def decision_record(case, user, body, phase):
-    return {"phase": phase, "actor": user["username"], "role": user["role"],
+    record={"phase": phase, "actor": user["username"], "role": user["role"],
             "revision": case.get("revision"), "digest": case.get("digest") or case.get("draft_digest"),
             "validation_job": case.get("validation_job"), "checks": list(body.checks),
             "evidence": body.comment, "at": time.time()}
+    if case.get("pr_target"): record["pr_target"]=case["pr_target"]
+    if case.get("publication",{}).get("status")=="published":
+        record["publication"]={k:case["publication"][k] for k in ("number","commit","branch","url")}
+    return record
 
 def check_attestations(case, body):
     expected = checklist(case)
@@ -152,6 +161,7 @@ def summary(case):
     keys = ("id","kind","title","job_id","state","owner","assigned","version","revision","created","updated",
             "due","sla_hours","escalated","validation_job","evidence_ref","priority","learning_candidate","draft_id","workflow")
     result = {k:case.get(k) for k in keys}
+    if case.get("pr_target"): result["publication_status"]=case.get("publication",{}).get("status","pending")
     result["overdue"] = bool(case.get("due") and time.time() > case["due"] and case["state"] not in {"resolved","returned","approved"})
     return result
 
@@ -219,6 +229,7 @@ def revision(c, case, files, actor):
     case["validation_job"]=None
     if governed(case):
         case["decisions"] = {}
+        case.pop("publication",None)
 
 
 def base_case(kind,title,assigned,actor,hours,ref,priority):
@@ -290,7 +301,7 @@ def delivery_guard(job):
     """Called inside codegen.LOCK. No DB is created for legacy delivery.
     An opted-in original is never delivered; only exact gated child revision may pass.
     """
-    ensure(not job.get("governed_lifecycle"),"Governed lifecycle is release-readiness only; legacy Git delivery disabled")
+    ensure(not job.get("governed_lifecycle"),"Governed lifecycle uses its own optional draft PR policy; legacy Git delivery disabled")
     ensure(not job.get("human_review_enrolled"),"Original job enrolled in human review; only an approved revision may deliver")
     path=db_path()
     if not path.exists():
@@ -299,7 +310,7 @@ def delivery_guard(job):
     try:
         with sqlite3.connect(path,timeout=5) as c:
             row=c.execute("SELECT allowed,digest FROM gates WHERE job_id=?",(job["id"],)).fetchone()
-            ensure(not governed_intake(c,job.get("approval_id")), "Governed lifecycle is release-readiness only; legacy Git delivery disabled")
+            ensure(not governed_intake(c,job.get("approval_id")), "Governed lifecycle uses its own optional draft PR policy; legacy Git delivery disabled")
     except sqlite3.Error as e:
         raise HTTPException(503,"Human review gate unavailable; delivery blocked") from e
     if row:
@@ -325,6 +336,7 @@ class OpenTask(Strict):
     bind_draft: bool = False
     workflow: str = Field(default="legacy", pattern="^(legacy|governed)$")
     criteria: list[str] = Field(default_factory=list,max_length=20)
+    publish_pr: bool = False
     sla_hours: int = Field(default=24,ge=1,le=168)
 class Edit(Strict):
     version: int
@@ -370,9 +382,10 @@ def detail(ident:str,request:Request):
             result.update(criteria=case.get("criteria",[]),checklist=checklist(case),decisions=case.get("decisions",{}),
                           pm_decision=case.get("pm_decision"),requirement=case.get("requirement"),
                           release_ready=case["kind"]=="code" and case["state"]=="approved",
-                          release_boundary="Human release readiness only; no Git push, merge or deployment.")
+                          release_boundary=("Draft feature-branch PR only; no merge or deployment." if case.get("pr_target") else "Human release readiness only; no Git push, merge or deployment."),
+                          pr_target=case.get("pr_target"),publication=case.get("publication"))
             if case["kind"]=="code":
-                result["phase_names"]=["requirement","developer","validating","engineering","qa","security","product_owner","release","approved"]
+                result["phase_names"]=["requirement","developer","validating"]+(["publishing"] if case.get("pr_target") else [])+["engineering","qa","security","product_owner","release","approved"]
         if can_source(case,user):
             current=read_revision(c,case,case["revision"])
             original=read_revision(c,case,0)
@@ -394,8 +407,8 @@ def open_code(body:OpenCode,request:Request):
     with codegen.LOCK:
         job=codegen.JOBS.get(body.job_id) or codegen.archived(body.job_id)
         ensure(job and job["status"] in {"failed","passed","cancelled"},"Select a finished undelivered job")
-        ensure(job.get("mode") in {"local","new"} and not job.get("human_review_id"),
-               "This pilot supports new/local Python projects only")
+        ensure(job.get("mode") in {"local","new","existing"} and not job.get("human_review_id"),
+               "Unsupported engineering job")
         ensure(job.get("approval_id"),"A consumed approved requirement is required")
         from .requirement_review import read
         approved=read(job["approval_id"])
@@ -416,6 +429,13 @@ def open_code(body:OpenCode,request:Request):
                        "Create and approve a governed PM requirement task with acceptance scenarios before generating this job")
                 case.update(workflow="governed",criteria=pm["criteria"],pm_decision=pm["pm_decision"],
                             requirement=pm["requirement"],decisions={})
+                if pm.get("pr_target"):
+                    target=pm["pr_target"]
+                    ensure(job.get("mode")==target["mode"],"GitHub target mode differs from approved intake")
+                    if target["mode"]=="existing":
+                        ensure(job.get("base_sha")==target["base_sha"],"Generated code used a different base commit; rerun from approved intake")
+                    case["pr_target"]=target
+            ensure(job.get("mode")!="existing" or case.get("pr_target"),"Existing project review requires governed PR intake")
             ensure(not c.execute("SELECT 1 FROM cases WHERE job_id=?",(body.job_id,)).fetchone(),"Job already enrolled")
             revision(c,case,files,user)
             append(case,user,"Original job enrolled; original delivery blocked",body.comment)
@@ -441,7 +461,7 @@ def open_task(body:OpenTask,request:Request):
                "Enter distinct acceptance scenarios (3–500 characters each)",422)
         case.update(workflow="governed",criteria=criteria)
     else:
-        ensure(not body.criteria,"Acceptance scenarios require governed intake",422)
+        ensure(not body.criteria and not body.publish_pr,"Acceptance scenarios and PR publication require governed intake",422)
     # Serialize enrollment against codegen.start/consume, so a bound task cannot
     # claim to gate a job which already consumed the draft.
     with (codegen.LOCK if body.bind_draft else nullcontext()):
@@ -453,7 +473,11 @@ def open_task(body:OpenTask,request:Request):
             case["draft_id"]=draft["id"]
             case["draft_digest"]=draft_digest(draft["config"],draft["spec"])
             if governed(case):
-                ensure(draft["config"].get("mode") in {"local","new"},"Governed lifecycle currently supports local/new Python jobs",422)
+                ensure(draft["config"].get("mode") in ({"local","new","existing"} if body.publish_pr else {"local","new"}),
+                       "Existing Python projects require the governed PR policy",422)
+                if body.publish_pr:
+                    try: case["pr_target"]=governed_git.capture_target(draft["config"])
+                    except governed_git.PublicationError as exc: raise HTTPException(409,str(exc)) from exc
                 case["requirement"]={"config":draft["config"],"spec":draft["spec"]}
         append(case,user,"Assigned exact-draft generation gate" if body.bind_draft else "Assigned operational decision task")
         with tx() as c: insert(c,case)
@@ -495,6 +519,7 @@ def export(ident:str,request:Request):
 def run_validation(case,job,files,actor):
     checks={"syntax_and_unit_tests":"pending","independent_acceptance":"pending","security_heuristics":"pending","source_integrity":"pending"}
     error=None
+    launch_publication=False
     try:
         from .v04_harness import acceptance
         from .governance import inspect_text
@@ -535,13 +560,97 @@ def run_validation(case,job,files,actor):
             if current["state"]=="validating" and current["validation_job"]==job["id"]:
                 current["validation"]={**checks,"error":error,"digest":case["digest"],"revision":case["revision"],
                                        "job_id":job["id"],"delivery_digest":job.get("digest"),"finished_at":time.time()}
-                stage(current,"developer" if error else "engineering" if governed(current) else "qa")
+                if not error and current.get("pr_target"):
+                    stage(current,"publishing")
+                    current["publication"]={"status":"publishing","revision":current["revision"],"digest":current["digest"],
+                                            "validation_job":job["id"],"attempt":1}
+                    with _PUBLISH_LOCK: _PUBLISH_WORKERS.add(current["id"])
+                    launch_publication=True
+                else:
+                    stage(current,"developer" if error else "engineering" if governed(current) else "qa")
                 if not error:
                     c.execute("UPDATE gates SET digest=? WHERE job_id=? AND case_id=? AND revision=?",
                               (job["digest"],job["id"],case["id"],case["revision"]))
                 append(current,{"username":"validation-worker","role":"system"},
-                       "Validation failed" if error else "Validation passed; awaiting "+current["owner"],error or "")
+                       "Validation failed" if error else "Validation passed; publishing draft PR" if launch_publication else "Validation passed; awaiting "+current["owner"],error or "")
                 put(c,current)
+        if launch_publication:
+            run_publication(case["id"])
+
+
+def exact_validation(case):
+    evidence=case.get("validation") or {}
+    ensure(evidence.get("digest")==case["digest"] and evidence.get("revision")==case["revision"]
+           and evidence.get("job_id")==case["validation_job"] and not evidence.get("error")
+           and evidence.get("source_integrity")=="passed" and evidence.get("syntax_and_unit_tests")=="passed",
+           "Exact passing validation required")
+    return evidence
+
+
+def run_publication(ident):
+    """No source execution, remote mutations outside SQLite transaction. Retry reconciles ref/PR."""
+    try:
+        with tx() as c:
+            case=get(c,ident)
+            ensure(case["state"]=="publishing" and case.get("pr_target"),"Publication no longer assigned")
+            publication=case["publication"]
+            try:
+                exact_validation(case)
+                rev=read_revision(c,case,case["revision"])
+                files=checked_files(rev["files"])
+                ensure(file_digest(files)==case["digest"]==rev["digest"],"Saved revision no longer matches validated digest")
+            except HTTPException as exc:
+                case["publication"]={**publication,"status":"failed","error":str(exc.detail)[:400]}
+                stage(case,"publish_failed")
+                append(case,{"username":"github-worker","role":"system"},"Publication blocked by revision integrity",str(exc.detail)[:400])
+                put(c,case)
+                return
+        try:
+            result=governed_git.publish(case["pr_target"],ident,case["revision"],case["digest"],files)
+        except Exception as exc:
+            result=None
+            error=str(exc)[:400] if isinstance(exc,governed_git.PublicationError) else "Publication failed; inspect the approved target configuration and retry"
+        with tx() as c:
+            current=get(c,ident)
+            if current["state"]!="publishing" or current["publication"]!=publication:
+                return
+            if result:
+                current["publication"]={**publication,**result,"status":"published","verified_at":time.time()}
+                stage(current,"engineering")
+                append(current,{"username":"github-worker","role":"system"},"Created or reconciled exact draft PR",result["url"])
+            else:
+                current["publication"]={**publication,"status":"failed","error":error}
+                stage(current,"publish_failed")
+                append(current,{"username":"github-worker","role":"system"},"GitHub publication failed; review blocked",error)
+            current["audit"][-1]["publication"]=current["publication"]
+            put(c,current)
+    except Exception:
+        # Database failures leave a recoverable publishing stage. No blind retry or merge.
+        import logging
+        logging.getLogger(__name__).exception("Governed publication worker interrupted")
+    finally:
+        with _PUBLISH_LOCK: _PUBLISH_WORKERS.discard(ident)
+
+
+@router.post("/api/human-review/{ident}/publish",status_code=202)
+def retry_publication(ident:str,body:Decision,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="developer" and body.action=="retry" and not body.checks,"Developer publication retry required",403)
+    with tx() as c:
+        case=get(c,ident);check_version(case,body.version);require_actor(case,user)
+        ensure(case["state"]=="publish_failed" and case.get("pr_target"),"No failed publication to retry")
+        exact_validation(case)
+        with _PUBLISH_LOCK:
+            ensure(ident not in _PUBLISH_WORKERS,"Publication still active")
+            _PUBLISH_WORKERS.add(ident)
+        stage(case,"publishing")
+        attempt=case["publication"].get("attempt",1)+1
+        case["publication"]={"status":"publishing","revision":case["revision"],"digest":case["digest"],
+                             "validation_job":case["validation_job"],"attempt":attempt}
+        append(case,user,"Retrying exact draft PR publication",body.comment)
+        put(c,case)
+    threading.Thread(target=run_publication,args=(ident,),daemon=True).start()
+    return summary(case)
 
 
 @router.post("/api/human-review/{ident}/validate",status_code=202)
@@ -569,6 +678,7 @@ def validate(ident:str,body:Decision,request:Request):
                      "base_branch":cfg.get("base_branch","main"),"model":cfg.get("model") or "human-review",
                      "engine":"human-review","approval_id":case["approval_id"],"timeout_seconds":90,"engine_attempts":0}
                 stage(case,"validating");case["validation_job"]=job_id;case["validation"]=None
+                case.pop("publication",None)
                 case["last_editor"]=user["username"]
                 if governed(case):
                     case["decisions"]={"developer":decision_record(case,user,body,"developer")}
@@ -589,6 +699,20 @@ def validate(ident:str,body:Decision,request:Request):
 @router.post("/api/human-review/{ident}/decision")
 def decision(ident:str,body:Decision,request:Request):
     user=auth(request,True)
+    if body.action=="approve":
+        with tx() as c:
+            candidate=get(c,ident);check_version(candidate,body.version);require_actor(candidate,user)
+        if candidate["kind"]!="code" and candidate.get("pr_target"):
+            try: governed_git.guard_target(candidate["pr_target"])
+            except governed_git.PublicationError as exc: raise HTTPException(409,str(exc)) from exc
+        if candidate["kind"]=="code" and candidate.get("pr_target"):
+            exact_validation(candidate)
+            pub=candidate.get("publication",{})
+            ensure(pub.get("status")=="published" and pub.get("digest")==candidate["digest"]
+                   and pub.get("revision")==candidate["revision"] and pub.get("validation_job")==candidate["validation_job"],
+                   "Exact validated revision must have a published draft PR first")
+            try: governed_git.verify_publication(candidate["pr_target"],pub)
+            except governed_git.PublicationError as exc: raise HTTPException(409,str(exc)) from exc
     with tx() as c:
         case=get(c,ident);check_version(case,body.version)
         ensure(not body.checks or (governed(case) and body.action=="approve"),"Checklist applies only to governed approval",422)
@@ -605,7 +729,14 @@ def decision(ident:str,body:Decision,request:Request):
             stage(case,"developer");case["validation"]=None
             append(case,user,"Reopened saved revision after restart; fresh validation and approvals required",body.comment)
         elif body.action=="recover":
-            ensure(user["role"]=="admin" and case["state"]=="validating","Only interrupted validation can be recovered",403)
+            ensure(user["role"]=="admin" and case["state"] in {"validating","publishing"},"Only interrupted validation or publication can be recovered",403)
+            if case["state"]=="publishing":
+                with _PUBLISH_LOCK: ensure(ident not in _PUBLISH_WORKERS,"Publication is still active")
+                case["publication"].update(status="failed",error="Publication interrupted; retry reconciles GitHub state")
+                stage(case,"publish_failed")
+                append(case,user,"Recovered interrupted publication",body.comment)
+                put(c,case)
+                return summary(case)
             running=codegen.JOBS.get(case.get("validation_job"))
             ensure(not running or running["status"] not in {"running","delivering"},"Validation is still active")
             stage(case,"developer");case["validation"]=None
@@ -629,11 +760,15 @@ def decision(ident:str,body:Decision,request:Request):
                 if governed(case) and body.action=="approve": case["audit"][-1]["evidence"]=case["pm_decision"]
             else:
                 transitions=GOVERNED_NEXT if governed(case) else NEXT
-                ensure(case["state"] in transitions,"No review decision available at this stage")
+                ensure(case["state"] in transitions or (case["state"]=="publish_failed" and body.action=="return"),"No review decision available at this stage")
                 if body.action=="return":
                     stage(case,"developer");case["validation"]=None
-                    if governed(case): case["decisions"]={}
+                    if governed(case):
+                        case["decisions"]={}
+                        if case.get("publication"):
+                            case["publication"].update(status="superseded")
                     append(case,user,"Returned for developer correction and revalidation",body.comment)
+                    if case.get("publication"): case["audit"][-1]["publication"]=dict(case["publication"])
                 else:
                     evidence=case.get("validation") or {}
                     ensure(evidence.get("digest")==case["digest"] and evidence.get("revision")==case["revision"]
@@ -649,6 +784,12 @@ def decision(ident:str,body:Decision,request:Request):
                                 r["digest"]==case["digest"] and r["revision"]==case["revision"]
                                 and r["validation_job"]==case["validation_job"] for r in case["decisions"].values()),
                                 "Prior role approval evidence incomplete or stale")
+                        if case.get("pr_target"):
+                            case["publication"]["verified_at"]=time.time()
+                            if previous=="release":
+                                ensure(all(case["decisions"][r].get("publication",{}).get("commit")==case["publication"]["commit"]
+                                           for r in ("engineering","qa","security","product_owner")),
+                                       "Previous approvals are not bound to the current draft PR commit")
                         case["decisions"][previous]=decision_record(case,user,body,previous)
                     stage(case,transitions[previous])
                     append(case,user,"Approved "+previous+" review",body.comment)
@@ -670,7 +811,8 @@ def release_evidence(ident:str,request:Request):
         return {**summary(case),"release_ready":case["state"]=="approved",
                 "requirement":case["requirement"],"criteria":case["criteria"],"pm_decision":case["pm_decision"],
                 "digest":case["digest"],"validation":case.get("validation"),"decisions":case["decisions"],
-                "audit":case["audit"],"boundary":"Local release readiness; no Git push, merge or deployment performed."}
+                "audit":case["audit"],"pr_target":case.get("pr_target"),"publication":case.get("publication"),
+                "boundary":"Draft PR only; no merge or deployment." if case.get("pr_target") else "Local release readiness; no Git push, merge or deployment performed."}
 
 
 @router.post("/api/human-review/{ident}/learning")
