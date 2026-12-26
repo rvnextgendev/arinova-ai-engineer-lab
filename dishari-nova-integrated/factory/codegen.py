@@ -426,6 +426,32 @@ def _execute(job, requirement):
             requirement += "\nAcceptance contract: " + contract + ". Add separate feature tests and preserve existing tests."
         event(job, "Repository intelligence collected")
         event(job, "Harness project discovery completed")
+        # The governed lifecycle requires a bounded immutable text revision.
+        # Use exactly the same validator at generation and review time.
+        def review_workspace_gate():
+            if not job.get("governed_lifecycle"):
+                return
+            from .human_review import snapshot_files
+            try:
+                snapshot_files(job["id"])
+            except HTTPException as exc:
+                evidence["review_compatibility"] = {"status": "failed", "detail": str(exc.detail)}
+                evidence["validation"] = "failed"
+                event(job, "Workspace review validation failed", error=str(exc.detail))
+                # Do not clean up, ignore or retry malformed artifacts in place:
+                # the original workspace is evidence, and retries may multiply bad files.
+                raise RuntimeError("Workspace review validation failed: "+str(exc.detail)) from exc
+            evidence["review_compatibility"] = {"status": "passed"}
+
+        if job.get("governed_lifecycle"):
+            from .human_review import ALLOWED
+            requirement += ("\nGoverned source delivery: create only necessary bounded UTF-8 text source files with "
+                            "extensions "+", ".join(sorted(ALLOWED))+". Use simple alphanumeric filenames "
+                            "with dots, hyphens or underscores, no spaces or reserved names. "
+                            "Never create files named after shell commands, code statements or example results. "
+                            "Keep required tests and README; do not create extraneous artifacts.")
+            if job["mode"] == "existing":
+                review_workspace_gate()
         if job["mode"] == "existing":
             evidence["baseline"] = "running"
             if run_container(job, "baseline", CHECK, [], "none") != 0:
@@ -501,6 +527,7 @@ def _execute(job, requirement):
             raise RuntimeError("Generation failed; compatible engines exhausted"+(": "+job["last_generation_error"] if job.get("last_generation_error") else "; inspect image availability"))
 
         def evaluation(state: State):
+            review_workspace_gate()
             if job["mode"] == "existing":
                 harness.protect(before, harness.inventory(ROOT/job["id"]), evidence["discovery"]["test_files"])
                 evidence["protected_tests"] = "unchanged"
@@ -521,6 +548,8 @@ def _execute(job, requirement):
                 passed = run_container(job, "acceptance", acceptance_script, [], "none") == 0
                 evidence["acceptance"]["status"] = "passed" if passed else "failed"
                 event(job,"Independent acceptance evaluated",passed=passed)
+            if passed:
+                review_workspace_gate()
             evidence["validation"] = "passed" if passed else "failed"
             checkpoint("evaluation_passed" if passed else "evaluation_failed")
             evidence["evaluation_attempts"] = state["attempt"] + 1
@@ -552,6 +581,7 @@ def _execute(job, requirement):
             delivery_precheck(job, evidence["changes"])
         if job.get("cancel_requested"):
             raise RuntimeError("Job cancelled")
+        review_workspace_gate()
         job["digest"] = source_digest(ROOT/job["id"])
         event(job, "Compilation and generated unit tests passed")
         with LOCK:
@@ -811,3 +841,4 @@ def deliver(ident: str, req: Delivery):
             pass
     archive(job)
     return snapshot(job)
+

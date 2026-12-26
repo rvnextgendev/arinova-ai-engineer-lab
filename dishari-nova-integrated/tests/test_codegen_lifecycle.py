@@ -181,3 +181,82 @@ def test_policy_switch_executes_second_model(env,monkeypatch,trigger):
     assert calls==[first,second]
     assert j["engine_attempts"]==2 and j["model_switches"]==1
     assert any(e.get("reason")==trigger and e.get("to_model")==second for e in j["events"])
+
+
+
+@pytest.mark.parametrize("invalid", [True, False])
+def test_governed_workspace_gate_before_pass(env, monkeypatch, invalid):
+    from factory import human_review
+    from fastapi import HTTPException
+    j = job()
+    j.update(governed_lifecycle=True, started_at=0)
+    phases = []
+    monkeypatch.setattr(c.harness, "preflight", lambda *args: {"docker": "passed"})
+    monkeypatch.setattr(c.v04, "acceptance", lambda *args: (None, None))
+    monkeypatch.setattr(c.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0))
+
+    def worker(j, phase, script, args, network):
+        phases.append(phase)
+        if phase == "generate":
+            root = c.ROOT/j["id"]
+            (root/"square_root.py").write_text("def square_root(n): return n ** 0.5")
+            (root/"test_square_root.py").write_text("import unittest")
+            (root/"README.md").write_text("Test with unittest.")
+            (root/".aider.input.history").write_text("hidden history")
+            (root/"__pycache__").mkdir()
+            (root/"__pycache__"/"square_root.pyc").write_bytes(b"cache")
+            if invalid:
+                for name in ("4.0", "return math.sqrt(number)", "$ python test_square_root.py"):
+                    (root/name).write_text("unexpected output")
+        return 0
+
+    monkeypatch.setattr(c, "run_container", worker)
+    c.execute(j, "make Python square root app")
+    if invalid:
+        assert phases == ["generate"]
+        assert j["status"] == "failed"
+        assert j["harness"]["validation"] == "failed"
+        assert j["harness"]["failure_category"] == "validation"
+        assert "digest" not in j
+        detail = j["harness"]["review_compatibility"]["detail"]
+        for name in ("4.0", "return math.sqrt(number)", "$ python test_square_root.py"):
+            assert name in detail
+            assert (c.ROOT/j["id"]/name).exists()  # evidence stays intact
+        with pytest.raises(HTTPException) as exc:
+            human_review.snapshot_files(j["id"])
+        assert exc.value.status_code == 409
+        assert exc.value.detail == detail
+    else:
+        assert phases == ["generate", "evaluate"]
+        assert j["status"] == "passed"
+        assert j["harness"]["review_compatibility"]["status"] == "passed"
+        assert j["digest"] == c.source_digest(c.ROOT/j["id"])
+        assert set(human_review.snapshot_files(j["id"])) == {"square_root.py", "test_square_root.py", "README.md"}
+
+
+def test_governed_workspace_gate_rechecks_after_worker(env, monkeypatch):
+    j = job()
+    j.update(governed_lifecycle=True, started_at=0)
+    monkeypatch.setattr(c.harness, "preflight", lambda *args: {"docker": "passed"})
+    monkeypatch.setattr(c.v04, "acceptance", lambda *args: (None, None))
+    monkeypatch.setattr(c.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0))
+    def worker(j, phase, script, args, network):
+        (c.ROOT/j["id"]/("app.py" if phase=="generate" else "4.0")).write_text("x=1")
+        return 0
+    monkeypatch.setattr(c, "run_container", worker)
+    c.execute(j, "make app")
+    assert j["status"] == "failed"
+    assert j["harness"]["review_compatibility"]["status"] == "failed"
+    assert "digest" not in j
+
+
+def test_review_path_diagnostics_redact_and_escape():
+    from factory import human_review as review
+    assert review.valid_review_path("src/square_root.py")
+    assert not review.valid_review_path("return math.sqrt(number)")
+    assert not review.valid_review_path("token-abc.py")
+    msg = review.review_path_details(["token-abc.py", "malformed\nname.py"])
+    assert "token-abc" not in msg
+    assert "\n" not in msg
+    assert "\\n" in msg
+    assert c.harness.classify("Workspace review validation failed: timeout.0") == "validation"

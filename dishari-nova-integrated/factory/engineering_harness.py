@@ -41,6 +41,8 @@ def protect(before, after, tests):
 
 def classify(message):
     message = message.lower()
+    if message.startswith("workspace review validation failed:"):
+        return "validation"
     for category, terms in (
         ("timeout", ("timed out", "timeout")),
         ("validation", ("output_truncated", "output_limit_exceeded", "invalid_structure", "incomplete_project", "invalid_python_syntax", "incomplete_stream", "context_budget_exceeded")),
@@ -87,3 +89,4 @@ def preflight(model, image, mode, engine, run=None, fetch=None):
     except (OSError, ValueError, KeyError):
         checks["ollama_model"] = "failed"
     return checks
+

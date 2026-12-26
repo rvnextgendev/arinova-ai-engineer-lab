@@ -180,16 +180,34 @@ def file_digest(files):
     return h.hexdigest()
 
 
+def valid_review_path(name):
+    parts=name.split("/")
+    return (len(name)<=200 and all(PART.fullmatch(p) and p not in {".",".."} and not p.endswith(".")
+            and p.split(".")[0].lower() not in RESERVED and p.lower() not in {"__pycache__","node_modules","venv"} for p in parts)
+            and PurePosixPath(name).suffix.lower() in ALLOWED
+            and not any(s in name.lower() for s in ("secret","credential","password","token")))
+
+
+def review_path_details(names):
+    # Filenames are untrusted. Escape control characters, bound the diagnostic,
+    # and do not expose potentially sensitive filenames.
+    displayed=[]
+    for name in names[:8]:
+        if any(s in name.lower() for s in ("secret","credential","password","token")):
+            displayed.append("[sensitive filename redacted]")
+        else:
+            displayed.append(ascii(name[:200]))
+    if len(names)>8:
+        displayed.append(f"(and {len(names)-8} more)")
+    return ", ".join(displayed)
+
+
 def checked_files(files, allow_empty=False):
     ensure(isinstance(files,dict) and len(files)<=MAX_FILES and (allow_empty or files), "Expected bounded text source files",422)
     paths=set()
     total=0
     for name,text in files.items():
-        parts=name.split("/")
-        ensure(len(name)<=200 and all(PART.fullmatch(p) and p not in {".",".."} and not p.endswith(".")
-               and p.split(".")[0].lower() not in RESERVED and p.lower() not in {"__pycache__","node_modules","venv"} for p in parts)
-               and PurePosixPath(name).suffix.lower() in ALLOWED and not any(s in name.lower() for s in ("secret","credential","password","token")),
-               "Unsafe or unsupported source path",422)
+        ensure(valid_review_path(name), "Unsafe or unsupported source path: "+review_path_details([name]),422)
         folded=name.casefold()
         ensure(folded not in paths and not any(folded.startswith(p+"/") or p.startswith(folded+"/") for p in paths),
                "Colliding source paths",422)
@@ -208,14 +226,16 @@ def snapshot_files(ident):
     # Validate all visible source paths. Do not follow symlinks or include hidden files.
     try: inventory=codegen.harness.inventory(root)
     except (OSError,RuntimeError) as e: raise HTTPException(409,"Unsafe or unreadable workspace inventory") from e
+    invalid=[name for name in inventory if not valid_review_path(name)]
+    ensure(not invalid, "Unsupported workspace file(s): "+review_path_details(invalid)+
+           ". Generate a fresh approved job with valid source filenames; do not alter the original workspace.",409)
     files={}
     for name in inventory:
         path=root/name
-        ensure(path.resolve().is_relative_to(root.resolve()) and path.suffix.lower() in ALLOWED,
-               "Unsupported workspace file; use external review",409)
+        ensure(path.resolve().is_relative_to(root.resolve()),"Unsafe workspace file path",409)
         ensure(path.stat().st_size<=MAX_FILE and len(files)<MAX_FILES,"Workspace exceeds review limit",413)
         try: files[name]=path.read_bytes().decode("utf-8")
-        except (UnicodeError,OSError): raise HTTPException(409,"Workspace is not a readable text snapshot")
+        except (UnicodeError,OSError): raise HTTPException(409,"Workspace is not a readable text snapshot: "+review_path_details([name]))
     return checked_files(files,allow_empty=True)
 
 
@@ -833,3 +853,4 @@ def propose_learning(ident:str,body:Learning,request:Request):
         append(case,user,"Created learning candidate "+str(candidate)+"; separate existing skill approval required",body.comment)
         put(c,case)
     return {"candidate":candidate,"review":summary(case),"published":False}
+
