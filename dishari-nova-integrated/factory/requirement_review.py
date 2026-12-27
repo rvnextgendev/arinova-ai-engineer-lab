@@ -2,8 +2,8 @@
 import os, sqlite3, json, uuid, time
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
-from .rtf import RTF, normalize
+from pydantic import BaseModel, ValidationError
+from .rtf import RTF, COStar, normalize, normalize_costar, spec_type, draft_timeout_seconds
 from .review import authorize
 from .governance import enforce
 
@@ -18,7 +18,11 @@ def db():
     return c
 
 def canonical(req):
-    return json.dumps(req.model_dump(exclude={"approval_id"}), sort_keys=True)
+    config = req.model_dump(exclude={"approval_id"})
+    # Default RTF must preserve byte-for-byte canonical configuration of old drafts.
+    if config.get("framework", "rtf") == "rtf":
+        config.pop("framework", None)
+    return json.dumps(config, sort_keys=True)
 
 def auth(request):
     authorize(request)
@@ -29,7 +33,10 @@ def auth(request):
 def draft(request: Request, config: dict):
     auth(request)
     from .codegen import Requirement, MODEL, validate_target
-    req = Requirement.model_validate(config)
+    try:
+        req = Requirement.model_validate(config)
+    except ValidationError as exc:
+        raise HTTPException(422, "Invalid requirement configuration") from exc
     validate_target(req)
     req.normalize_rtf = True
     req.model = req.model or MODEL
@@ -44,7 +51,18 @@ def draft(request: Request, config: dict):
     ident = uuid.uuid4().hex
     from .cost_intelligence import correlate
     with correlate(approval_id=ident):
-        spec = normalize(req.requirements, req.model)
+        label = "CO-STAR" if req.framework == "costar" else "RTF"
+        try:
+            spec = (normalize_costar(req.requirements, req.model) if req.framework == "costar"
+                    else normalize(req.requirements, req.model))
+        except TimeoutError as exc:
+            raise HTTPException(504, f"{label} draft generation timed out (Ollama timeout setting: "
+                                f"{draft_timeout_seconds()} seconds). Check that Ollama is running and the "
+                                "selected model is installed. Increase the draft timeout in Execution Settings "
+                                "if needed, then click Generate requirement draft to retry. No new draft was saved.") from exc
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            raise HTTPException(503, f"{label} draft generation failed; verify the local model and retry. "
+                                "No new draft was saved.") from exc
     enforce(spec.model_dump_json(), "output")
     with db() as c:
         c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (ident, canonical(req), spec.model_dump_json(), 1, "pending"))
@@ -70,7 +88,7 @@ def get(ident: str, request: Request):
 
 class Decision(BaseModel):
     version: int
-    spec: RTF
+    spec: RTF | COStar
     approve: bool = False
 
 @router.post("/{ident}/decision")
@@ -80,6 +98,13 @@ def decision(ident: str, body: Decision, request: Request):
     if body.approve and body.spec.clarifications:
         raise HTTPException(409, "Resolve clarifications before approval")
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        saved = c.execute("SELECT config FROM drafts WHERE id=?", (ident,)).fetchone()
+        if not saved:
+            raise HTTPException(409, "Draft changed or already consumed")
+        framework = json.loads(saved[0]).get("framework", "rtf")
+        if type(body.spec) is not spec_type(framework):
+            raise HTTPException(409, "Requirement framework is fixed for this draft; create a new draft to switch")
         state = "approved" if body.approve else "pending"
         result = c.execute("UPDATE drafts SET spec=?,version=version+1,state=? WHERE id=? AND version=? AND state IN ('pending','approved')", (body.spec.model_dump_json(),state,ident,body.version))
         if result.rowcount != 1:
@@ -93,7 +118,7 @@ def consume(req, include_routing=False, include_lifecycle=False):
         row = c.execute("SELECT config,spec,version,state FROM drafts WHERE id=?", (req.approval_id,)).fetchone()
         if not row or row[3] != "approved" or row[0] != canonical(req):
             raise HTTPException(409, "Exact approved requirement and configuration required")
-        spec = RTF.model_validate_json(row[1])
+        spec = spec_type(json.loads(row[0]).get("framework", "rtf")).model_validate_json(row[1])
         if spec.clarifications:
             raise HTTPException(409, "Unresolved clarifications")
         from .human_review import require_draft_gates

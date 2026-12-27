@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from .review import authorize
 from . import codegen
+from .rtf import draft_timeout_seconds
 
 router = APIRouter(prefix="/api/execution-review")
 FLAGS = {"approval":"DISHARI_REQUIRE_APPROVAL","checkpoints":"DISHARI_CHECKPOINTS","mcp":"DISHARI_MCP_AUTO","learning_capture":"DISHARI_LEARNING_CAPTURE","learning":"DISHARI_LEARNING_V06"}
@@ -21,7 +22,7 @@ def settings():
     profile=os.getenv("DISHARI_DIRECT_PROFILE","balanced")
     if profile not in codegen.DIRECT_PROFILES:
         profile="balanced"
-    return {**{k:os.getenv(v)=="1" for k,v in FLAGS.items()},"rtf_timeout":int(os.getenv("DISHARI_RTF_TIMEOUT","90")),
+    return {**{k:os.getenv(v)=="1" for k,v in FLAGS.items()},"rtf_timeout":draft_timeout_seconds(),
             "direct_profile":profile,"direct_profiles":codegen.DIRECT_PROFILES}
 
 @router.get("/settings")

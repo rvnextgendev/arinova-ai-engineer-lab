@@ -7,6 +7,7 @@ from . import engineering_harness as harness
 from . import v04_harness as v04
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from .rtf import Framework
 
 router = APIRouter(prefix="/api/codegen")
 ROOT = Path(os.getenv("DISHARI_CODEGEN_DIR", str(Path(tempfile.gettempdir()) / "dishari-codegen"))).resolve()
@@ -85,6 +86,7 @@ class Requirement(BaseModel):
     base_branch: str = 'main'
     approval_id: str | None = None
     normalize_rtf: bool = False
+    framework: Framework = "rtf"
     fallback: bool = True
     timeout_seconds: int = Field(default=600, ge=60, le=900)
     max_engine_attempts: int = Field(default=4, ge=1, le=8)
@@ -352,10 +354,14 @@ def _execute(job, requirement):
         if job["mode"] == "existing" and not acceptance_script:
             raise RuntimeError("Independent acceptance contract required for existing project; configure DISHARI_ACCEPTANCE_DIR")
         if job.get("normalize_rtf"):
-            from factory.rtf import normalize, generation_prompt
+            from factory.rtf import normalize, normalize_costar, generation_prompt, spec_type
+            framework = job.get("framework", "rtf")
             event(job, "Normalizing requirement with Ollama")
-            from factory.rtf import RTF
-            spec = RTF.model_validate(job['approved_rtf']) if job.get('approved_rtf') else normalize(requirement, job['model'])
+            if job.get("approved_rtf"):
+                spec = spec_type(framework).model_validate(job["approved_rtf"])
+            else:
+                spec = (normalize_costar(requirement, job["model"]) if framework == "costar"
+                        else normalize(requirement, job["model"]))
             with LOCK:
                 job["rtf"] = spec.model_dump()
             if spec.clarifications:
@@ -364,7 +370,7 @@ def _execute(job, requirement):
                     job.update(status="clarification_required", stage="clarification_required", finished_at=time.time())
                 return
             requirement = generation_prompt(requirement, spec)
-            event(job, "RTF schema validated")
+            event(job, "CO-STAR schema validated" if framework == "costar" else "RTF schema validated")
         if job["mode"] == "existing":
             prepare_existing(job)
         before = harness.inventory(ROOT/job["id"])
@@ -648,7 +654,9 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf, "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf or req.framework == "costar", "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
+        if req.framework == "costar":
+            job["framework"] = req.framework
         if req.approval_id or os.getenv("DISHARI_REQUIRE_APPROVAL") == "1":
             from .requirement_review import consume
             try:
