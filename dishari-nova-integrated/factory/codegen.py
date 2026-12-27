@@ -354,14 +354,13 @@ def _execute(job, requirement):
         if job["mode"] == "existing" and not acceptance_script:
             raise RuntimeError("Independent acceptance contract required for existing project; configure DISHARI_ACCEPTANCE_DIR")
         if job.get("normalize_rtf"):
-            from factory.rtf import normalize, normalize_costar, generation_prompt, spec_type
+            from factory.rtf import normalize, normalize_costar, normalize_rtcoef, generation_prompt, spec_type, FRAMEWORK_LABELS
             framework = job.get("framework", "rtf")
             event(job, "Normalizing requirement with Ollama")
             if job.get("approved_rtf"):
                 spec = spec_type(framework).model_validate(job["approved_rtf"])
             else:
-                spec = (normalize_costar(requirement, job["model"]) if framework == "costar"
-                        else normalize(requirement, job["model"]))
+                spec = {"rtf": normalize, "costar": normalize_costar, "rtcoef": normalize_rtcoef}[framework](requirement, job["model"])
             with LOCK:
                 job["rtf"] = spec.model_dump()
             if spec.clarifications:
@@ -370,7 +369,7 @@ def _execute(job, requirement):
                     job.update(status="clarification_required", stage="clarification_required", finished_at=time.time())
                 return
             requirement = generation_prompt(requirement, spec)
-            event(job, "CO-STAR schema validated" if framework == "costar" else "RTF schema validated")
+            event(job, FRAMEWORK_LABELS[framework] + " schema validated")
         if job["mode"] == "existing":
             prepare_existing(job)
         before = harness.inventory(ROOT/job["id"])
@@ -654,8 +653,8 @@ def start(req: Requirement):
             raise HTTPException(409, "One local job at a time")
         ident = uuid.uuid4().hex
         (ROOT/ident).mkdir(parents=True)
-        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf or req.framework == "costar", "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
-        if req.framework == "costar":
+        job = {"id": ident, "status": "running", "stage": "queued", "started_at": time.time(), "live_log": "", "model": selected, "engine": engine, "events": [], "mode": req.mode, "repository": req.repository, "base_branch": req.base_branch, "normalize_rtf": req.normalize_rtf or req.framework != "rtf", "fallback": req.fallback, "timeout_seconds": req.timeout_seconds, "max_engine_attempts": req.max_engine_attempts, "engine_attempts": 0}
+        if req.framework != "rtf":
             job["framework"] = req.framework
         if req.approval_id or os.getenv("DISHARI_REQUIRE_APPROVAL") == "1":
             from .requirement_review import consume

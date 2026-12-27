@@ -3,7 +3,7 @@ import os, sqlite3, json, uuid, time
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ValidationError
-from .rtf import RTF, COStar, normalize, normalize_costar, spec_type, draft_timeout_seconds
+from .rtf import RTF, COStar, RTCOEF, normalize, normalize_costar, normalize_rtcoef, spec_type, draft_timeout_seconds, FRAMEWORK_LABELS
 from .review import authorize
 from .governance import enforce
 
@@ -51,10 +51,9 @@ def draft(request: Request, config: dict):
     ident = uuid.uuid4().hex
     from .cost_intelligence import correlate
     with correlate(approval_id=ident):
-        label = "CO-STAR" if req.framework == "costar" else "RTF"
+        label = FRAMEWORK_LABELS[req.framework]
         try:
-            spec = (normalize_costar(req.requirements, req.model) if req.framework == "costar"
-                    else normalize(req.requirements, req.model))
+            spec = {"rtf": normalize, "costar": normalize_costar, "rtcoef": normalize_rtcoef}[req.framework](req.requirements, req.model)
         except TimeoutError as exc:
             raise HTTPException(504, f"{label} draft generation timed out (Ollama timeout setting: "
                                 f"{draft_timeout_seconds()} seconds). Check that Ollama is running and the "
@@ -88,7 +87,7 @@ def get(ident: str, request: Request):
 
 class Decision(BaseModel):
     version: int
-    spec: RTF | COStar
+    spec: RTF | COStar | RTCOEF
     approve: bool = False
 
 @router.post("/{ident}/decision")
