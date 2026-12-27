@@ -1,0 +1,26 @@
+name: Nova target feature CI
+on:
+  push:
+    branches: ['factory/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validation:
+    name: nova-feature-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pull isolated Python runtime
+        run: docker pull python:3.11-slim
+      - name: Compile and require discoverable tests
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --memory 512m --pids-limit 64 --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" -e PYTHONDONTWRITEBYTECODE=1 -w /workspace python:3.11-slim python -c "import pathlib,unittest,sys; [compile(p.read_bytes(),str(p),'exec') for p in pathlib.Path('.').rglob('*.py') if not any(x.startswith('.') for x in p.parts)]; s=unittest.defaultTestLoader.discover('.'); sys.exit(1 if s.countTestCases()==0 else (0 if unittest.TextTestRunner(verbosity=2).run(s).wasSuccessful() else 1))"
+      - name: Independent operator acceptance
+        run: |
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --memory 512m --pids-limit 64 --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" -e PYTHONDONTWRITEBYTECODE=1 -w /workspace python:3.11-slim python - < .github/nova-acceptance.py

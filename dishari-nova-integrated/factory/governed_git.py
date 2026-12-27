@@ -41,6 +41,10 @@ def api(method, path, data=None):
         status = re.search(r"HTTP ([0-9]{3})", result.stderr or "")
         raise PublicationError("GitHub API request failed" + (" (HTTP "+status[1]+")" if status else "")
                                + "; inspect permissions or connectivity, then retry")
+    # GitHub dispatch may return HTTP 204 and no body; all other calls still
+    # require JSON so an empty merge/publication response cannot be trusted.
+    if method=="POST" and path.endswith("/dispatches") and not result.stdout.strip():
+        return {}
     try:
         return json.loads(result.stdout)
     except ValueError as exc:
@@ -107,9 +111,13 @@ def capture_target(config):
     sha = ref_sha(root, base)
     tree = git_tree(root, sha)
     entries = flat_tree(root, tree)
-    if config["mode"] != "existing":
+    target = {"repository": full, "base_branch": base, "base_sha": sha, "base_tree": tree, "mode": config["mode"]}
+    if os.getenv("DISHARI_GOVERNED_CI") == "1":
+        from .governed_ci import capture
+        target["ci"] = capture(config, entries)
+    elif config["mode"] != "existing":
         require(set(entries) <= {"README.md"}, "New/local scaffold PR requires a pre-initialized README-only repository; use Existing mode otherwise")
-    return {"repository": full, "base_branch": base, "base_sha": sha, "base_tree": tree, "mode": config["mode"]}
+    return target
 
 
 def guard_target(target):
@@ -135,7 +143,10 @@ def blob_sha(text):
 
 def tree_plan(root, target, files):
     baseline = flat_tree(root, target["base_tree"])
-    if target["mode"] != "existing":
+    if target.get("ci"):
+        from .governed_ci import check_baseline
+        check_baseline(target, baseline)
+    elif target["mode"] != "existing":
         require(set(baseline) <= {"README.md"}, "Scaffold target no longer has a README-only base")
     else:
         visible = {p for p in baseline if not any(part.startswith(".") or part=="__pycache__" for part in p.split("/"))}
@@ -147,6 +158,7 @@ def tree_plan(root, target, files):
     changes = []
     folded = {p.casefold(): p for p in baseline}
     for path, content in sorted(files.items()):
+        require(not target.get("ci") or path not in target["ci"]["files"], "Trusted CI files are not editable by generated revisions")
         require(len(path)<=200 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}",part)
                     and not part.endswith(".") and part not in {"__pycache__","node_modules","venv"}
                     for part in path.split("/")) and PurePosixPath(path).suffix.lower() in
@@ -254,3 +266,4 @@ def verify_publication(target, publication):
     pr=api("GET",root+"/pulls/"+str(publication["number"]))
     require(validate_pr(pr,target,publication["branch"],publication["commit"])==publication["number"],
             "PR identity changed")
+

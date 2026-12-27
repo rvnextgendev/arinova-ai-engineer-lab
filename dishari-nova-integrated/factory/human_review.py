@@ -17,7 +17,7 @@ from contextlib import contextmanager, nullcontext
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
-from . import demo_auth, codegen, governance, governed_git
+from . import demo_auth, codegen, governance, governed_git, governed_ci
 from .review import authorize
 
 router = APIRouter()
@@ -39,6 +39,7 @@ GOVERNED_CHECKS = {
 }
 _PUBLISH_WORKERS=set()
 _PUBLISH_LOCK=threading.Lock()
+_CI_RELEASE_LOCK=threading.Lock()
 
 def governed(case):
     return case.get("workflow") == "governed"
@@ -402,7 +403,7 @@ def detail(ident:str,request:Request):
             result.update(criteria=case.get("criteria",[]),checklist=checklist(case),decisions=case.get("decisions",{}),
                           pm_decision=case.get("pm_decision"),requirement=case.get("requirement"),
                           release_ready=case["kind"]=="code" and case["state"]=="approved",
-                          release_boundary=("Draft feature-branch PR only; no merge or deployment." if case.get("pr_target") else "Human release readiness only; no Git push, merge or deployment."),
+                          release_boundary=("CI-backed release; explicit merge controls if approved and enabled; artifact delivery only." if (case.get("pr_target") or {}).get("ci") else "Draft feature-branch PR only; no merge or deployment." if case.get("pr_target") else "Human release readiness only; no Git push, merge or deployment."),
                           pr_target=case.get("pr_target"),publication=case.get("publication"))
             if case["kind"]=="code":
                 result["phase_names"]=["requirement","developer","validating"]+(["publishing"] if case.get("pr_target") else [])+["engineering","qa","security","product_owner","release","approved"]
@@ -627,6 +628,12 @@ def run_publication(ident):
                 return
         try:
             result=governed_git.publish(case["pr_target"],ident,case["revision"],case["digest"],files)
+            if case["pr_target"].get("ci"):
+                try: result["ci_trigger"]=governed_ci.request_feature(case["pr_target"],result)
+                except governed_git.PublicationError as exc:
+                    # Keep the real draft PR, but all later approvals still require
+                    # a passing run. Operator may dispatch the exact branch manually.
+                    result["ci_trigger"]={"status":"manual_required","detail":str(exc)[:400]}
         except Exception as exc:
             result=None
             error=str(exc)[:400] if isinstance(exc,governed_git.PublicationError) else "Publication failed; inspect the approved target configuration and retry"
@@ -719,6 +726,7 @@ def validate(ident:str,body:Decision,request:Request):
 @router.post("/api/human-review/{ident}/decision")
 def decision(ident:str,body:Decision,request:Request):
     user=auth(request,True)
+    ci_evidence=None
     if body.action=="approve":
         with tx() as c:
             candidate=get(c,ident);check_version(candidate,body.version);require_actor(candidate,user)
@@ -731,7 +739,11 @@ def decision(ident:str,body:Decision,request:Request):
             ensure(pub.get("status")=="published" and pub.get("digest")==candidate["digest"]
                    and pub.get("revision")==candidate["revision"] and pub.get("validation_job")==candidate["validation_job"],
                    "Exact validated revision must have a published draft PR first")
-            try: governed_git.verify_publication(candidate["pr_target"],pub)
+            try:
+                if candidate["pr_target"].get("ci"):
+                    ci_evidence=governed_ci.require_feature(candidate["pr_target"],pub)
+                else:
+                    governed_git.verify_publication(candidate["pr_target"],pub)
             except governed_git.PublicationError as exc: raise HTTPException(409,str(exc)) from exc
     with tx() as c:
         case=get(c,ident);check_version(case,body.version)
@@ -811,6 +823,8 @@ def decision(ident:str,body:Decision,request:Request):
                                            for r in ("engineering","qa","security","product_owner")),
                                        "Previous approvals are not bound to the current draft PR commit")
                         case["decisions"][previous]=decision_record(case,user,body,previous)
+                        if ci_evidence is not None:
+                            case["decisions"][previous]["ci"]=ci_evidence
                     stage(case,transitions[previous])
                     append(case,user,"Approved "+previous+" review",body.comment)
                     if governed(case): case["audit"][-1]["evidence"]=case["decisions"][previous]
@@ -822,6 +836,66 @@ def decision(ident:str,body:Decision,request:Request):
     return summary(case)
 
  
+def ci_case(c, ident, user):
+    case=get(c,ident)
+    ensure(can_read(case,user) and governed(case) and case["kind"]=="code", "CI evidence unavailable",403)
+    target=case.get("pr_target") or {}
+    pub=case.get("publication") or {}
+    ensure(target.get("ci") and pub.get("status")=="published", "CI pilot requires exact published revision")
+    exact_validation(case)
+    ensure(pub.get("digest")==case["digest"] and pub.get("revision")==case["revision"]
+           and pub.get("validation_job")==case["validation_job"],"CI source evidence is stale")
+    return case
+
+
+@router.get("/api/human-review/{ident}/ci")
+def ci_status(ident:str,request:Request):
+    user=auth(request)
+    with tx() as c: case=ci_case(c,ident,user)
+    try:
+        result=governed_ci.status(case["pr_target"],case["publication"],case["state"]=="approved")
+    except governed_git.PublicationError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    result.update(version=case["version"],can_release=user["role"]=="release" and case["state"]=="approved"
+                  and case["pr_target"]["ci"].get("merge") is True and os.getenv("DISHARI_GOVERNED_MERGE")=="1")
+    return result
+
+
+@router.post("/api/human-review/{ident}/ci-release")
+def ci_release(ident:str,body:Decision,request:Request):
+    user=auth(request,True)
+    ensure(user["role"]=="release","Only the release reviewer can authorize GitHub merge",403)
+    ensure(body.action in {"prepare","merge"} and not body.checks and len(body.comment.strip())>=10,
+           "Explicit prepare or merge action and specific rationale required",422)
+    # Serialize release operations in the local process; remote head SHA and protection
+    # still guard against concurrent external changes. Never retry a remote write blindly.
+    with _CI_RELEASE_LOCK:
+        with tx() as c:
+            case=ci_case(c,ident,user);check_version(case,body.version)
+            ensure(case["state"]=="approved","All governed approvals must finish before release")
+            roles={"developer","engineering","qa","security","product_owner","release"}
+            evidence=case.get("decisions",{})
+            ensure(set(evidence)==roles and all(r.get("digest")==case["digest"] and r.get("revision")==case["revision"]
+                   and r.get("validation_job")==case["validation_job"] for r in evidence.values()),
+                   "Role approvals are missing or stale")
+            ensure(case.get("pm_decision") and all(evidence[r].get("ci",{}).get("commit")==case["publication"]["commit"]
+                   and evidence[r]["ci"].get("status")=="passed" and evidence[r].get("publication",{}).get("commit")==case["publication"]["commit"]
+                   for r in roles-{"developer"}),"Required CI-backed approvals missing")
+            append(case,user,"Requested controlled GitHub "+body.action,body.comment)
+            put(c,case)
+        try: result=governed_ci.release(case["pr_target"],case["publication"],body.action)
+        except governed_git.PublicationError as exc:
+            with tx() as c:
+                latest=get(c,ident);append(latest,user,"GitHub "+body.action+" blocked",str(exc)[:400]);put(c,latest)
+            raise HTTPException(409,str(exc)) from exc
+        with tx() as c:
+            latest=get(c,ident)
+            latest["ci_release"]=result
+            append(latest,user,"Verified GitHub "+body.action,result.get("commit",result["state"]))
+            put(c,latest)
+        return result
+
+
 @router.get("/api/human-review/{ident}/evidence")
 def release_evidence(ident:str,request:Request):
     user=auth(request)
@@ -832,7 +906,8 @@ def release_evidence(ident:str,request:Request):
                 "requirement":case["requirement"],"criteria":case["criteria"],"pm_decision":case["pm_decision"],
                 "digest":case["digest"],"validation":case.get("validation"),"decisions":case["decisions"],
                 "audit":case["audit"],"pr_target":case.get("pr_target"),"publication":case.get("publication"),
-                "boundary":"Draft PR only; no merge or deployment." if case.get("pr_target") else "Local release readiness; no Git push, merge or deployment performed."}
+                "ci_release":case.get("ci_release"),
+                "boundary":"CI-backed release and artifact delivery; no runtime deployment." if (case.get("pr_target") or {}).get("ci") else "Draft PR only; no merge or deployment." if case.get("pr_target") else "Local release readiness; no Git push, merge or deployment performed."}
 
 
 @router.post("/api/human-review/{ident}/learning")
